@@ -439,7 +439,7 @@ func TestApproveMapsAnAlreadyReviewedTicketTo422(t *testing.T) {
 
 	service := &stubService{approveErr: &alumnirequest.Error{
 		Kind: alumnirequest.KindStateConflict,
-		Code: errcode.CodeAlumniRequestReviewed, Message: "该申请已被处理",
+		Code: errcode.CodeRequestReviewed, Message: "该申请已被处理",
 	}}
 	recorder := doJSON(t, newRouter(service), http.MethodPost,
 		"/admin/alumni-requests/5/approve", `{}`)

@@ -85,12 +85,13 @@ const (
 	CodePasswordTooShort  = 42201 // 密码长度不足
 	CodePasswordUnchanged = 42202 // 新旧密码相同
 	CodeAvatarRejected    = 42203 // 头像未通过内容审核
-	// CodeAlumniRequestReviewed is a second review of a ticket that already carries a
-	// verdict. 422 rather than 409: the ticket exists and the request is well formed,
-	// the transition is what is refused. It is what a double-clicked approve button
-	// sees, which is why the approval transaction locks the row rather than trusting
-	// a prior read.
-	CodeAlumniRequestReviewed = 42204 // 申请已被处理
+	// CodeRequestReviewed is a second review of a request ticket that already carries
+	// a verdict. 422 rather than 409: the ticket exists and the request is well
+	// formed, the transition is what is refused. It is what a double-clicked approve
+	// button sees, which is why every approval transaction locks the row rather
+	// than trusting a prior read. One code for every ticket kind: the outcome a
+	// client handles is identical.
+	CodeRequestReviewed = 42204 // 申请已被处理
 	// CodeBadgeNicknameMissing is an enable call on a profile with no nickname.
 	// The nickname is the badge's identity anchor — a nameless card is meaningless
 	// — so the enable is refused with a pointer at the profile edit instead of
@@ -158,12 +159,12 @@ var Messages = map[int]string{
 	CodeAlumniRequestPending:   "该学号已有待审申请",
 	CodeBadgeAlreadyEnabled:    "徽标已开启",
 
-	CodeValidationFailed:      "业务校验失败",
-	CodePasswordTooShort:      "密码长度不足",
-	CodePasswordUnchanged:     "新旧密码相同",
-	CodeAvatarRejected:        "头像未通过内容审核",
-	CodeAlumniRequestReviewed: "申请已被处理",
-	CodeBadgeNicknameMissing:  "请先设置昵称再开启徽标",
+	CodeValidationFailed:     "业务校验失败",
+	CodePasswordTooShort:     "密码长度不足",
+	CodePasswordUnchanged:    "新旧密码相同",
+	CodeAvatarRejected:       "头像未通过内容审核",
+	CodeRequestReviewed:      "申请已被处理",
+	CodeBadgeNicknameMissing: "请先设置昵称再开启徽标",
 
 	CodeRateLimited: "请求过于频繁",
 

@@ -282,14 +282,25 @@ type Config struct {
 	// minAuditLogRetention sanity floor — audit history here is operational, not
 	// compliance-bound.
 	RetentionAuditLogAge time.Duration `env:"RETENTION_AUDIT_LOG_AGE" envDefault:"2160h"`
-	// RetentionAlumniRequestAge is how long a reviewed account-request ticket is
-	// kept, measured from reviewed_at. Defaults to 180 days.
+	// RetentionRequestTicketAge is how long a reviewed request ticket is kept,
+	// measured from reviewed_at. Alumni account requests are the only kind today;
+	// the name is kind-agnostic so a later kind shares the one window. Defaults
+	// to 180 days.
 	//
 	// Only approved and rejected tickets are ever swept. A pending one is kept
 	// indefinitely — deleting an unreviewed application would lose someone's
 	// request, and the three-day handling target is a UI statement, not a backend
 	// rule.
-	RetentionAlumniRequestAge time.Duration `env:"RETENTION_ALUMNI_REQUEST_AGE" envDefault:"4320h"`
+	RetentionRequestTicketAge time.Duration `env:"RETENTION_REQUEST_TICKET_AGE" envDefault:"4320h"`
+	// LegacyRetentionAlumniRequestAge is the name RetentionRequestTicketAge carried
+	// before the rename. Kept as a string so an
+	// empty forwarded value is unambiguously "unset" (compose forwards the
+	// variable blank when the host leaves it out); parsed in
+	// resolveRetentionRequestTicketAge, which also decides which name wins.
+	LegacyRetentionAlumniRequestAge string `env:"RETENTION_ALUMNI_REQUEST_AGE"`
+	// retentionTicketWarnings are collected while Load resolves the two names,
+	// before the logger exists, and emitted by WarnRetentionTicketAge from main.
+	retentionTicketWarnings []string
 
 	// RetentionDeletedUserAge is the grace window between a soft close and the
 	// physical purge of the account row (V023): delete cascades profile,
@@ -383,10 +394,55 @@ type Config struct {
 	RateLimitBadgePublicWindow time.Duration `env:"RATE_LIMIT_BADGE_PUBLIC_WINDOW" envDefault:"60s"`
 }
 
+// defaultRetentionRequestTicketAge is the envDefault on RetentionRequestTicketAge,
+// named so tests assert against the constant rather than a literal.
+const defaultRetentionRequestTicketAge = 4320 * time.Hour
+
+// resolveRetentionRequestTicketAge applies the legacy variable: an environment
+// that still sets only RETENTION_ALUMNI_REQUEST_AGE keeps its window (and is told
+// the new name), and one that sets both keeps the new value (a differing legacy
+// value is logged, not merged — two sources for one window must not be averaged).
+// Whether the new variable is set is read from the environment rather than from
+// the parsed field, because an envDefault makes "unset" and "set to the default"
+// indistinguishable there.
+func (c *Config) resolveRetentionRequestTicketAge() error {
+	legacy := strings.TrimSpace(c.LegacyRetentionAlumniRequestAge)
+	if legacy == "" {
+		return nil
+	}
+	window, err := time.ParseDuration(legacy)
+	if err != nil {
+		return fmt.Errorf("parse RETENTION_ALUMNI_REQUEST_AGE %q as duration: %w", legacy, err)
+	}
+	if current, set := os.LookupEnv("RETENTION_REQUEST_TICKET_AGE"); !set || strings.TrimSpace(current) == "" {
+		c.retentionTicketWarnings = append(c.retentionTicketWarnings,
+			"RETENTION_ALUMNI_REQUEST_AGE is the former name of RETENTION_REQUEST_TICKET_AGE and still applies; rename it in the environment")
+		c.RetentionRequestTicketAge = window
+		return nil
+	}
+	if window != c.RetentionRequestTicketAge {
+		c.retentionTicketWarnings = append(c.retentionTicketWarnings,
+			"RETENTION_REQUEST_TICKET_AGE and legacy RETENTION_ALUMNI_REQUEST_AGE are both set with different values; using RETENTION_REQUEST_TICKET_AGE")
+	}
+	return nil
+}
+
+// WarnRetentionTicketAge emits the warnings resolveRetentionRequestTicketAge
+// collected. Called from main after the logger is ready, since a WARN during
+// Load goes nowhere visible.
+func (c *Config) WarnRetentionTicketAge() {
+	for _, warning := range c.retentionTicketWarnings {
+		slog.Warn(warning, "retention_request_ticket_age", c.RetentionRequestTicketAge.String())
+	}
+}
+
 // Load parses configuration from environment variables and validates required fields.
 func Load() (*Config, error) {
 	cfg := &Config{}
 	if err := env.Parse(cfg); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if err := cfg.resolveRetentionRequestTicketAge(); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	// ARGON2_CONCURRENCY defaults to the core count when unset, so a fixed high
@@ -744,8 +800,8 @@ func (c *Config) validateRetention() error {
 		return fmt.Errorf("RETENTION_REFRESH_TOKEN_AGE must be positive")
 	case c.RetentionAuditLogAge < minAuditLogRetention:
 		return fmt.Errorf("RETENTION_AUDIT_LOG_AGE must be at least %s", minAuditLogRetention)
-	case c.RetentionAlumniRequestAge <= 0:
-		return fmt.Errorf("RETENTION_ALUMNI_REQUEST_AGE must be positive")
+	case c.RetentionRequestTicketAge <= 0:
+		return fmt.Errorf("RETENTION_REQUEST_TICKET_AGE must be positive (the former name RETENTION_ALUMNI_REQUEST_AGE is still accepted)")
 	case c.RetentionDeletedUserAge != 0 && c.RetentionDeletedUserAge < minDeletedUserGrace:
 		return fmt.Errorf("RETENTION_DELETED_USER_AGE must be 0 (disabled) or at least %s", minDeletedUserGrace)
 	}

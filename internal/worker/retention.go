@@ -78,10 +78,10 @@ type Retention struct {
 	AccessTokenAge   time.Duration
 	RefreshTokenAge  time.Duration
 	AuditLogAge      time.Duration
-	// AlumniRequestAge is measured from reviewed_at, not created_at: the clock on a
+	// RequestTicketAge is measured from reviewed_at, not created_at: the clock on a
 	// ticket's retention starts when it was decided, and an unreviewed one has no
-	// start.
-	AlumniRequestAge time.Duration
+	// start. Kind-agnostic so every request-ticket table in the sweep shares it.
+	RequestTicketAge time.Duration
 	// DeletedUserAge is the grace window between a soft close (DELETE
 	// /admin/users/:id, which stamps deleted_at) and the physical purge that
 	// removes the row and everything cascading from it. Zero disables the purge —
@@ -172,7 +172,7 @@ func (w *Retention) sweep(ctx context.Context) {
 		{"oauth_access_tokens", w.AccessTokenAge, w.Store.DeleteExpiredAccessTokens},
 		{"oauth_refresh_tokens", w.RefreshTokenAge, w.Store.DeleteRevokedRefreshTokens},
 		{"audit_logs", w.AuditLogAge, w.Store.DeleteExpiredAuditLogs},
-		{"alumni_requests", w.AlumniRequestAge, w.Store.DeleteExpiredAlumniRequests},
+		{"alumni_requests", w.RequestTicketAge, w.Store.DeleteExpiredAlumniRequests},
 	} {
 		if ctx.Err() != nil {
 			return
@@ -332,7 +332,7 @@ func (w *Retention) validate() error {
 		return fmt.Errorf("retention worker requires a store")
 	}
 	if w.AuthorizationAge <= 0 || w.AccessTokenAge <= 0 || w.RefreshTokenAge <= 0 ||
-		w.AuditLogAge <= 0 || w.AlumniRequestAge <= 0 {
+		w.AuditLogAge <= 0 || w.RequestTicketAge <= 0 {
 		return fmt.Errorf("retention worker requires positive retention windows")
 	}
 	// DeletedUserAge is the one window that may be zero: zero is the documented

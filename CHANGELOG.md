@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Go 工具链升至 1.27.4**（chore/go-toolchain-1.27.4 → [PR #128](https://github.com/NJUPT-SAST/sast-link-backend-v2/pull/128)，2026-12-03）：`go.mod`、`Dockerfile` 构建基镜像与 `scripts/gen_pinyin_initials` 子模块从 1.27.3 统一升至 1.27.4，修复标准库可达漏洞 GO-2026-6859（`net/http`，修复版 1.27.4）——`govulncheck` 在 PR 与定时扫描中均因此失败。`go.mod` 仍是工具链单一事实来源，Dockerfile 基镜像同步（toolchain 检查强制断言）。README / CONTRIBUTING / PRD / CLAUDE.md 里的版本要求从 1.26.9 一并更正。`cmd/api/default.pgo` 仍是 1.26 线采集的 profile，待生产流量重采。
+- **已审阅工单的保留期旋钮改名**（refactor/ticket-reviewed-code-retention-knob，2026-12-03）：`RETENTION_ALUMNI_REQUEST_AGE` → `RETENTION_REQUEST_TICKET_AGE`（默认仍 180 天，自 `reviewed_at` 起算，pending 永不清），一个旋钮覆盖所有工单表（校友建号申请目前是唯一一种，后续工单表直接接入同一 sweep）。旧名仍被接受：只设旧名按旧名生效并在日志就绪后打 WARN 提示改名，两者都设且值不同时新名生效并打 WARN，旧名不是合法 duration 则启动失败并点名该变量；仓库内 compose 两个名字都转发，生产 compose 在服务器上自管，升级时需同样把旧名转发进容器（或直接改成新名）。`42204` 的文档文案对齐为「申请已被处理」（码值与返回消息不变），重复审批 / 重复处理任一工单共用。
 
 - **Go 工具链升至 1.27.3**（chore/go-toolchain-1.27.3 → [PR #115](https://github.com/NJUPT-SAST/sast-link-backend-v2/pull/115)，2026-10-22）：`go.mod`、`Dockerfile` 构建基镜像与 `scripts/gen_pinyin_initials` 子模块从 1.26.9 统一升至 1.27.3，修复标准库可达漏洞 GO-2026-6809（`crypto/x509` 不信任已泄露中间证书，影响出站 TLS 验证；1.26.9 / 1.27.2 均受影响，修复版为 1.26.10 / 1.27.3）。`go.mod` 是工具链单一事实来源，Dockerfile 基镜像必须同步（toolchain 检查强制断言，单独改其一 CI 必红）。`cmd/api/default.pgo` 为 1.26 线下采集的 profile，升级后仍可构建但收益下降，待生产流量重采。
 

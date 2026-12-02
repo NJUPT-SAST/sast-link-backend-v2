@@ -453,7 +453,7 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 				AccessTokenAge:     cfg.RetentionAccessTokenAge,
 				RefreshTokenAge:    cfg.RetentionRefreshTokenAge,
 				AuditLogAge:        cfg.RetentionAuditLogAge,
-				AlumniRequestAge:   cfg.RetentionAlumniRequestAge,
+				RequestTicketAge:   cfg.RetentionRequestTicketAge,
 				DeletedUserAge:     cfg.RetentionDeletedUserAge,
 				AvatarStore:        avatarStore,
 				DerivedStateCursor: &derivedStateCursor,
