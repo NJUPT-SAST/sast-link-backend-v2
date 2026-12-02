@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/adminclient"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/adminhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/alumnihandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/departmenthandler"
@@ -39,6 +40,10 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
 		RequireAdmin: passthrough, RequireReader: passthrough,
 		RequireUserWriter: passthrough,
+	})
+	adminhandler.RegisterOwnerRoutes(router, adminhandler.Handler{}, adminhandler.OwnerGates{
+		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
+		RequireOwner: passthrough,
 	})
 	alumnihandler.RegisterRoutes(router, alumnihandler.Handler{}, alumnihandler.Gates{
 		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
@@ -105,6 +110,11 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		http.MethodPut + " /admin/oauth-clients/:id",
 		http.MethodDelete + " /admin/oauth-clients/:id",
 		http.MethodPost + " /admin/oauth-clients/:id/rotate-secret",
+		http.MethodGet + " /user/oauth-clients",
+		http.MethodGet + " /user/oauth-clients/:id",
+		http.MethodPut + " /user/oauth-clients/:id",
+		http.MethodPost + " /user/oauth-clients/:id/rotate-secret",
+		http.MethodDelete + " /user/oauth-clients/:id",
 		http.MethodGet + " /admin/users",
 		http.MethodGet + " /admin/users/:id",
 		http.MethodPost + " /admin/users",
@@ -237,6 +247,64 @@ func TestAdminRoutesAreGatedByAuthScopeAndRole(t *testing.T) {
 			t.Fatalf("%s %s: middleware order = %v, want %v",
 				route.method, route.path, order, want)
 		}
+	}
+}
+
+// The owner surface (/user/oauth-clients) is gated like the admin surface: the
+// user-surface auth first, then the scope gate the route names, then the owner
+// role gate — the roles that may hold a client, which the service also enforces
+// on every owner write.
+func TestOwnerRoutesAreGatedByAuthScopeAndRole(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	var order []string
+	step := func(name string) gin.HandlerFunc {
+		return func(c *gin.Context) { order = append(order, name); c.Next() }
+	}
+	rejectingStep := func(name string) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			order = append(order, name)
+			c.AbortWithStatus(http.StatusForbidden)
+		}
+	}
+	adminhandler.RegisterOwnerRoutes(router, adminhandler.Handler{}, adminhandler.OwnerGates{
+		RequireAuth:       step("auth"),
+		RequireReadScope:  step("read-scope"),
+		RequireWriteScope: step("write-scope"),
+		RequireOwner:      rejectingStep("owner"),
+	})
+
+	for _, route := range []struct {
+		method, path, scopeGate string
+	}{
+		{http.MethodGet, "/user/oauth-clients", "read-scope"},
+		{http.MethodGet, "/user/oauth-clients/5", "read-scope"},
+		{http.MethodPut, "/user/oauth-clients/5", "write-scope"},
+		{http.MethodPost, "/user/oauth-clients/5/rotate-secret", "write-scope"},
+		{http.MethodDelete, "/user/oauth-clients/5", "write-scope"},
+	} {
+		order = nil
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequestWithContext(
+			context.Background(), route.method, route.path, nil))
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("%s %s: status = %d, want the role gate to reject",
+				route.method, route.path, recorder.Code)
+		}
+		want := []string{"auth", route.scopeGate, "owner"}
+		if !slices.Equal(order, want) {
+			t.Fatalf("%s %s: middleware order = %v, want %v",
+				route.method, route.path, order, want)
+		}
+	}
+}
+
+// OwnerRoles is the set both the owner gate and the service's owner check read,
+// so the two cannot disagree about who may hold a client.
+func TestOwnerRolesAreLecturerManagerAndAdmin(t *testing.T) {
+	want := []model.UserRole{model.UserRoleLecturer, model.UserRoleManager, model.UserRoleAdmin}
+	if !slices.Equal(adminclient.OwnerRoles, want) {
+		t.Fatalf("OwnerRoles = %v, want %v", adminclient.OwnerRoles, want)
 	}
 }
 

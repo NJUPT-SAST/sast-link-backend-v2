@@ -29,12 +29,33 @@ type fakeClients struct {
 	updateErr               error
 	updateCalls             int
 	updateExpectedUpdatedAt time.Time
+	updateExpectedOwner     *int64
+	ownedLookups            int
+	ownedLookupOwner        int64
 
-	deleteEntries []model.BlacklistEntry
-	deleteRefresh int64
-	deleteErr     error
-	deleteID      int64
-	deleteCalls   int
+	deleteEntries       []model.BlacklistEntry
+	deleteRefresh       int64
+	deleteErr           error
+	deleteID            int64
+	deleteCalls         int
+	deleteExpectedOwner *int64
+}
+
+// fakeUsers is the owner directory: a map of user id to role and state.
+type fakeUsers struct {
+	users map[int64]model.User
+	err   error
+}
+
+func (f fakeUsers) RoleStateOf(_ context.Context, userID int64) (model.UserRole, model.UserState, error) {
+	if f.err != nil {
+		return "", "", f.err
+	}
+	user, ok := f.users[userID]
+	if !ok {
+		return "", "", repository.ErrNotFound
+	}
+	return user.Role, user.State, nil
 }
 
 func (f *fakeClients) List(_ context.Context) ([]model.OAuthClient, error) {
@@ -70,9 +91,29 @@ func (f *fakeClients) FindByID(_ context.Context, _ int64) (*model.OAuthClient, 
 	return f.findResult, nil
 }
 
+// ListByOwner and FindOwnedByID answer from the single findResult when it is
+// owned by the caller; the owner-surface tests set findResult.OwnerUserID.
+func (f *fakeClients) ListByOwner(_ context.Context, owner int64) ([]model.OAuthClient, error) {
+	if f.findResult != nil && f.findResult.OwnerUserID != nil && *f.findResult.OwnerUserID == owner {
+		return []model.OAuthClient{*f.findResult}, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeClients) FindOwnedByID(_ context.Context, id, owner int64) (*model.OAuthClient, error) {
+	f.ownedLookups++
+	f.ownedLookupOwner = owner
+	if f.findResult != nil && f.findResult.OwnerUserID != nil && *f.findResult.OwnerUserID == owner {
+		f.findResult.ID = id
+		return f.findResult, nil
+	}
+	return nil, repository.ErrNotFound
+}
+
 func (f *fakeClients) UpdateAndRevoke(
 	_ context.Context,
 	_ int64,
+	expectedOwner *int64,
 	fields map[string]any,
 	revokeTokens bool,
 	_ time.Time,
@@ -82,6 +123,7 @@ func (f *fakeClients) UpdateAndRevoke(
 	f.updateFields = fields
 	f.updateRevoked = revokeTokens
 	f.updateExpectedUpdatedAt = expectedUpdatedAt
+	f.updateExpectedOwner = expectedOwner
 	if f.updateErr != nil {
 		return nil, 0, f.updateErr
 	}
@@ -94,10 +136,12 @@ func (f *fakeClients) UpdateAndRevoke(
 func (f *fakeClients) DeleteAndRevoke(
 	_ context.Context,
 	id int64,
+	expectedOwner *int64,
 	_ time.Time,
 ) ([]model.BlacklistEntry, int64, error) {
 	f.deleteCalls++
 	f.deleteID = id
+	f.deleteExpectedOwner = expectedOwner
 	if f.deleteErr != nil {
 		return nil, 0, f.deleteErr
 	}
@@ -139,6 +183,25 @@ type harness struct {
 	audit     *fakeAudit
 }
 
+// Directory users the tests name as owners. adminUserID is the acting console
+// administrator in every existing test, so it must be a valid default owner.
+const (
+	adminUserID    = 99
+	lecturerUserID = 7
+	memberUserID   = 8
+	closedUserID   = 9
+	unknownUserID  = 1000
+)
+
+func directory() fakeUsers {
+	return fakeUsers{users: map[int64]model.User{
+		adminUserID:    {Role: model.UserRoleAdmin},
+		lecturerUserID: {Role: model.UserRoleLecturer},
+		memberUserID:   {Role: model.UserRoleMember},
+		closedUserID:   {Role: model.UserRoleLecturer, State: model.UserStateDeleted},
+	}}
+}
+
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	clients := &fakeClients{}
@@ -150,6 +213,7 @@ func newHarness(t *testing.T) *harness {
 			Blacklist:         blacklist,
 			Audit:             auditLog,
 			Secrets:           auth.ClientSecretHasher{},
+			Users:             directory(),
 			NewClientID:       func() (string, error) { return "generated-client-id", nil },
 			Clock:             testClock{value: testNow},
 			ProtectedClientID: testProtectedClientID,

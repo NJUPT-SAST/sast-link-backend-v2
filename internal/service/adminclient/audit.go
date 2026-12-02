@@ -16,7 +16,37 @@ const (
 	// honour #nosec, so this one directive covers both scanners.
 	actionRotateClientSecret = "admin_oauth_client_rotate_secret"
 	actionDeleteClient       = "admin_oauth_client_delete"
+
+	// The owner surface (/user/oauth-clients) records the same three mutations
+	// under names without the admin_ prefix, matching the other /user-surface
+	// actions (update_profile, logout_device), so the trail tells an owner's edit
+	// from an administrator's.
+	actionOwnerUpdateClient = "oauth_client_update"
+	// #nosec G101 -- audit action string, not a credential.
+	actionOwnerRotateSecret = "oauth_client_rotate_secret"
+	actionOwnerDeleteClient = "oauth_client_delete"
 )
+
+func (input UpdateClientInput) auditAction() string {
+	if input.ExpectedOwner != nil {
+		return actionOwnerUpdateClient
+	}
+	return actionUpdateClient
+}
+
+func (input RotateClientSecretInput) auditAction() string {
+	if input.ExpectedOwner != nil {
+		return actionOwnerRotateSecret
+	}
+	return actionRotateClientSecret
+}
+
+func (input DeleteClientInput) auditAction() string {
+	if input.ExpectedOwner != nil {
+		return actionOwnerDeleteClient
+	}
+	return actionDeleteClient
+}
 
 // auditRotateSecret records a secret rotation attempt — refusals included — without
 // ever writing the new plaintext. clientID is nil when the target could not be
@@ -25,7 +55,7 @@ func (s Service) auditRotateSecret(ctx context.Context, input RotateClientSecret
 	s.audit(ctx, auditParams{
 		AdminUserID:   input.AdminUserID,
 		ActorClientID: input.ActorClientID,
-		Action:        actionRotateClientSecret,
+		Action:        input.auditAction(),
 		ResourceID:    clientID,
 		Success:       success,
 		ErrCode:       errCode,
@@ -55,6 +85,9 @@ func (s Service) auditCreate(
 	}
 	if scope.ContainsUser(input.Scopes) {
 		detail["user_scope"] = true
+	}
+	if input.OwnerUserID != nil {
+		detail["owner_user_id"] = *input.OwnerUserID
 	}
 	if revokedTokens > 0 {
 		detail["revoked_tokens"] = revokedTokens
@@ -100,9 +133,17 @@ func (s Service) auditUpdate(
 	if input.Scope != nil {
 		changed = append(changed, "scopes")
 	}
+	if input.OwnerUserID != nil {
+		changed = append(changed, "owner_user_id")
+	}
 	detail := map[string]any{"changed_fields": changed}
 	if input.IsActive != nil {
 		detail["is_active"] = *input.IsActive
+	}
+	if input.OwnerUserID != nil {
+		// By value: who a client was handed to is the first question an incident
+		// review asks of a capability client.
+		detail["owner_user_id"] = *input.OwnerUserID
 	}
 	if revokedTokens > 0 {
 		detail["revoked_tokens"] = revokedTokens
@@ -131,7 +172,7 @@ func (s Service) auditUpdate(
 	s.audit(ctx, auditParams{
 		AdminUserID:   input.AdminUserID,
 		ActorClientID: input.ActorClientID,
-		Action:        actionUpdateClient,
+		Action:        input.auditAction(),
 		ResourceID:    clientID,
 		Success:       success,
 		ErrCode:       errCode,
@@ -174,7 +215,7 @@ func (s Service) auditDelete(
 	s.audit(ctx, auditParams{
 		AdminUserID:   input.AdminUserID,
 		ActorClientID: input.ActorClientID,
-		Action:        actionDeleteClient,
+		Action:        input.auditAction(),
 		ResourceID:    clientID,
 		Success:       success,
 		ErrCode:       errCode,

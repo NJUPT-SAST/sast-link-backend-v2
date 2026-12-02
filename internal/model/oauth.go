@@ -13,8 +13,13 @@ type OAuthClient struct {
 	GrantTypes       StringArray `gorm:"type:text[]"`
 	Scopes           StringArray `gorm:"type:text[];default:(-)"`
 	IsActive         *bool       `gorm:"default:(-)"`
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// OwnerUserID is the member responsible for the registration, NULL for the
+	// built-in client and for registrations that predate ownership (V025). The
+	// owner surface is scoped by it, so it is written only by the console create
+	// and update paths, never by the owner.
+	OwnerUserID *int64 `gorm:"column:owner_user_id"`
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // TableName returns the exact V001 table name for OAuthClient.

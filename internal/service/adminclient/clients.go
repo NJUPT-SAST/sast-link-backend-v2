@@ -42,6 +42,44 @@ func (s Service) ListClients(ctx context.Context) ([]Client, error) {
 	return clients, nil
 }
 
+// ListOwnedClients returns the registrations an owner is responsible for, disabled
+// ones included. It is the owner surface's list: nothing outside owner's rows is
+// visible through it.
+func (s Service) ListOwnedClients(ctx context.Context, owner int64) ([]Client, error) {
+	if s.Clients == nil {
+		return nil, newError(ErrInternal, "客户端仓储未配置", nil)
+	}
+	stored, err := s.Clients.ListByOwner(ctx, owner)
+	if err != nil {
+		return nil, newError(ErrInternal, "查询 OAuth 客户端失败", err)
+	}
+	clients := make([]Client, 0, len(stored))
+	for i := range stored {
+		clients = append(clients, toClient(&stored[i]))
+	}
+	return clients, nil
+}
+
+// GetOwnedClient resolves one of the owner's registrations.
+func (s Service) GetOwnedClient(ctx context.Context, id, owner int64) (*Client, error) {
+	if s.Clients == nil {
+		return nil, newError(ErrInternal, "客户端仓储未配置", nil)
+	}
+	if id <= 0 {
+		return nil, newError(ErrNotFound, "OAuth 客户端不存在", nil)
+	}
+	stored, err := s.Clients.FindOwnedByID(ctx, id, owner)
+	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, repository.ErrInvalidArgument) {
+		// Not owned reads exactly like not found.
+		return nil, newError(ErrNotFound, "OAuth 客户端不存在", nil)
+	}
+	if err != nil {
+		return nil, newError(ErrInternal, "查询 OAuth 客户端失败", err)
+	}
+	client := toClient(stored)
+	return &client, nil
+}
+
 // CountClients returns the registry counts for the console overview: two
 // integers via one aggregate, instead of decoding every registration whole.
 func (s Service) CountClients(ctx context.Context) (repository.ClientCountSummary, error) {
@@ -63,11 +101,14 @@ func (s Service) CreateClient(ctx context.Context, input CreateClientInput) (*Cr
 	if s.Clients == nil {
 		return nil, newError(ErrInternal, "客户端仓储未配置", nil)
 	}
-	client, secret, err := s.buildClient(input)
+	client, secret, err := s.buildClient(ctx, input)
 	if err != nil {
 		s.auditCreate(ctx, input, nil, false, errorCode(err), 0)
 		return nil, err
 	}
+	// The audit records the owner that was set, the acting administrator included,
+	// rather than only the one the request named.
+	input.OwnerUserID = client.OwnerUserID
 	if err := s.Clients.Create(ctx, client); err != nil {
 		// client_id is random, so a unique violation here is a genuine fault to retry,
 		// not a caller-visible conflict.
@@ -79,7 +120,7 @@ func (s Service) CreateClient(ctx context.Context, input CreateClientInput) (*Cr
 }
 
 // buildClient validates the input and assembles the row to insert.
-func (s Service) buildClient(input CreateClientInput) (*model.OAuthClient, string, error) {
+func (s Service) buildClient(ctx context.Context, input CreateClientInput) (*model.OAuthClient, string, error) {
 	name, err := validateClientName(input.ClientName)
 	if err != nil {
 		return nil, "", err
@@ -113,6 +154,16 @@ func (s Service) buildClient(input CreateClientInput) (*model.OAuthClient, strin
 	}); grantErr != nil {
 		return nil, "", grantErr
 	}
+	// The owner defaults to the acting administrator; a named owner is checked
+	// the same way, so the stored row never names someone who may not hold a
+	// client.
+	owner := input.AdminUserID
+	if input.OwnerUserID != nil {
+		owner = *input.OwnerUserID
+	}
+	if ownerErr := s.validateOwner(ctx, owner); ownerErr != nil {
+		return nil, "", ownerErr
+	}
 	clientID, err := s.newClientID()
 	if err != nil {
 		return nil, "", newError(ErrInternal, "生成 client_id 失败", err)
@@ -126,6 +177,7 @@ func (s Service) buildClient(input CreateClientInput) (*model.OAuthClient, strin
 		GrantTypes:   grantTypes,
 		Scopes:       model.StringArray(scopes),
 		IsActive:     &active,
+		OwnerUserID:  &owner,
 	}
 	if clientType != model.ClientTypeThirdParty {
 		return client, "", nil
@@ -193,6 +245,15 @@ func (s Service) checkCapabilityScopeGrant(grant capabilityScopeGrant) error {
 // narrowing its scopes, or newly granting it a capability scope revokes its live
 // tokens atomically with the change, so access stops now rather than at token
 // expiry.
+//
+// Two callers share this path. The console may change every field including
+// scopes and the owner. The owner surface (ExpectedOwner set) is confined to
+// what an owner may decide alone — name, callbacks (for a client without a
+// capability scope, per checkProtected), grant types, active state — because a
+// scope grant and an ownership change are console decisions; its target is
+// resolved through the owner-scoped lookup, so a registration someone else owns
+// is reported missing, and checkOwnerSurface bounds it further on a console
+// session and on capability clients.
 func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*UpdateClientResult, error) {
 	if s.Clients == nil {
 		return nil, newError(ErrInternal, "客户端仓储未配置", nil)
@@ -200,12 +261,18 @@ func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*Up
 	if input.ClientPK <= 0 {
 		return nil, newError(ErrNotFound, "OAuth 客户端不存在", nil)
 	}
+	if input.ExpectedOwner != nil && (input.Scope != nil || input.OwnerUserID != nil) {
+		// Refused before any lookup: the request shape itself is outside the owner's
+		// remit, whatever row it names.
+		s.auditUpdate(ctx, input, false, ErrInvalidInput.Code, 0, nil, nil)
+		return nil, newError(ErrInvalidInput, "所有者不可修改 scopes 或所有者", nil)
+	}
 	fields, err := s.updateFields(input)
 	if err != nil {
 		s.auditUpdate(ctx, input, false, errorCode(err), 0, nil, nil)
 		return nil, err
 	}
-	current, err := s.Clients.FindByID(ctx, input.ClientPK)
+	current, err := s.findForUpdate(ctx, input.ClientPK, input.ExpectedOwner)
 	if errors.Is(err, repository.ErrNotFound) {
 		// Audited like every other rejection on this path.
 		s.auditUpdate(ctx, input, false, ErrNotFound.Code, 0, nil, nil)
@@ -220,6 +287,10 @@ func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*Up
 	if protectedErr := s.checkProtected(current, input); protectedErr != nil {
 		s.auditUpdate(ctx, input, false, errorCode(protectedErr), 0, &current.ClientID, nil)
 		return nil, protectedErr
+	}
+	if ownerErr := s.checkOwnerSurface(current, input); ownerErr != nil {
+		s.auditUpdate(ctx, input, false, errorCode(ownerErr), 0, &current.ClientID, nil)
+		return nil, ownerErr
 	}
 	// After checkProtected, so a protected-target refusal names that reason rather
 	// than a scope rule the operator cannot act on. Both key on the stored row.
@@ -237,6 +308,14 @@ func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*Up
 		s.auditUpdate(ctx, input, false, errorCode(grantErr), 0, &current.ClientID, nil)
 		return nil, grantErr
 	}
+	if input.OwnerUserID != nil {
+		// Checked against the directory, not the row: the question is whether the
+		// new owner may hold a client, which the registration cannot answer.
+		if ownerErr := s.validateOwner(ctx, *input.OwnerUserID); ownerErr != nil {
+			s.auditUpdate(ctx, input, false, errorCode(ownerErr), 0, &current.ClientID, nil)
+			return nil, ownerErr
+		}
+	}
 	reason := revocationReason(current, nextScopes)
 	revoke := (input.IsActive != nil && !*input.IsActive && current.IsActive != nil && *current.IsActive) ||
 		reason.scopesNarrowed() || reason.AdminScopeGranted || reason.UserScopeGranted
@@ -244,7 +323,7 @@ func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*Up
 	// current.UpdatedAt is the version the guards above were evaluated against; the
 	// repository re-reads the row under a lock and refuses the write if it moved.
 	entries, revokedRefresh, err := s.Clients.UpdateAndRevoke(
-		ctx, input.ClientPK, fields, revoke, now, current.UpdatedAt)
+		ctx, input.ClientPK, input.ExpectedOwner, fields, revoke, now, current.UpdatedAt)
 	if errors.Is(err, repository.ErrNotFound) {
 		// Audited: a row that vanished between the read and the write is how an
 		// incident review finds the concurrent delete that raced this update.
@@ -291,9 +370,10 @@ func (s Service) DeleteClient(ctx context.Context, input DeleteClientInput) (*De
 		s.auditDelete(ctx, input, nil, false, ErrNotFound.Code, 0)
 		return nil, newError(ErrNotFound, "OAuth 客户端不存在", nil)
 	}
-	current, err := s.Clients.FindByID(ctx, input.ClientPK)
+	current, err := s.findForUpdate(ctx, input.ClientPK, input.ExpectedOwner)
 	if errors.Is(err, repository.ErrNotFound) {
-		// Audited like every other rejection on this path.
+		// Audited like every other rejection on this path. An owner's delete of a
+		// registration someone else holds lands here too, as intended.
 		s.auditDelete(ctx, input, nil, false, ErrNotFound.Code, 0)
 		return nil, newError(ErrNotFound, "OAuth 客户端不存在", nil)
 	}
@@ -308,8 +388,14 @@ func (s Service) DeleteClient(ctx context.Context, input DeleteClientInput) (*De
 		s.auditDelete(ctx, input, current, false, ErrProtectedClient.Code, 0)
 		return nil, newError(ErrProtectedClient, "内置客户端不可删除", nil)
 	}
+	// An owner deletes through a console session only: a user-scoped token acting
+	// for the owner must not be able to deregister the owner's client.
+	if input.ExpectedOwner != nil && !s.actorIsConsole(input.ActorClientID) {
+		s.auditDelete(ctx, input, current, false, ErrProtectedClient.Code, 0)
+		return nil, newError(ErrProtectedClient, "所有者操作需通过控制台会话完成", nil)
+	}
 	now := s.now()
-	entries, revokedRefresh, err := s.Clients.DeleteAndRevoke(ctx, input.ClientPK, now)
+	entries, revokedRefresh, err := s.Clients.DeleteAndRevoke(ctx, input.ClientPK, input.ExpectedOwner, now)
 	if errors.Is(err, repository.ErrNotFound) {
 		// Audited like every other rejection: the row vanished between the read and
 		// the delete.
@@ -334,12 +420,14 @@ func (s Service) DeleteClient(ctx context.Context, input DeleteClientInput) (*De
 // once, only its hash stored — without disturbing existing tokens, so a leaked
 // credential is cut without logging anyone out. Refused for a public (first_party)
 // client, which has no secret, and for any non-console actor, so a delegated token
-// cannot re-key the client it was issued to.
+// cannot re-key the client it was issued to. The owner surface rotates through the
+// same path with ExpectedOwner set: the owner must be signed into the console, and
+// only their own registration resolves.
 func (s Service) RotateClientSecret(ctx context.Context, input RotateClientSecretInput) (*RotateClientSecretResult, error) {
 	if s.Clients == nil {
 		return nil, newError(ErrInternal, "客户端仓储未配置", nil)
 	}
-	current, err := s.Clients.FindByID(ctx, input.ClientPK)
+	current, err := s.findForUpdate(ctx, input.ClientPK, input.ExpectedOwner)
 	if errors.Is(err, repository.ErrNotFound) {
 		// Audited like every other rejection: a client_id probe after a leak looks
 		// exactly like this, and ResourceID stays nil for an unresolved target.
@@ -372,7 +460,7 @@ func (s Service) RotateClientSecret(ctx context.Context, input RotateClientSecre
 	// this surface: a concurrent edit that rewrote the scopes must not be silently
 	// overwritten by a rotation that was decided against the old registration.
 	if _, _, err := s.Clients.UpdateAndRevoke(
-		ctx, input.ClientPK, map[string]any{"client_secret": hash}, false, now, current.UpdatedAt); err != nil {
+		ctx, input.ClientPK, input.ExpectedOwner, map[string]any{"client_secret": hash}, false, now, current.UpdatedAt); err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			s.auditRotateSecret(ctx, input, &current.ClientID, false, ErrNotFound.Code)
 			return nil, newError(ErrNotFound, "OAuth 客户端不存在", nil)
@@ -462,9 +550,11 @@ func revocationReason(current *model.OAuthClient, nextScopes []string) revocatio
 	}
 }
 
-// updateFields validates the present fields and builds the column map.
+// updateFields validates the present fields and builds the column map. An owner
+// change is validated against the directory by the caller, after the row is
+// loaded, so it is only mapped here.
 func (s Service) updateFields(input UpdateClientInput) (map[string]any, error) {
-	fields := make(map[string]any, 3)
+	fields := make(map[string]any, 4)
 	if input.ClientName != nil {
 		name, err := validateClientName(*input.ClientName)
 		if err != nil {
@@ -498,10 +588,51 @@ func (s Service) updateFields(input UpdateClientInput) (map[string]any, error) {
 		// checkCapabilityScopeGrant, which keys on the stored row.
 		fields["scopes"] = model.StringArray(scopes)
 	}
+	if input.OwnerUserID != nil {
+		fields["owner_user_id"] = *input.OwnerUserID
+	}
 	if len(fields) == 0 {
 		return nil, newError(ErrInvalidInput, "没有可更新的字段", nil)
 	}
 	return fields, nil
+}
+
+// checkOwnerSurface bounds what the owner surface may do to a stored row, on
+// top of checkProtected:
+//
+//   - Every owner-surface mutation needs a console session. A user-scoped token
+//     acting for the owner could otherwise repoint the callbacks of the owner's
+//     client, which steers other users' authorization codes — beyond the
+//     "own record only" reach the user scopes promise.
+//   - On a client holding a capability scope the owner may only rename. Disabling
+//     it is an operator's kill switch, and the owner re-enabling it (or changing
+//     its grants) would undo an administrative decision; deleting it removes
+//     capability and stays allowed.
+func (s Service) checkOwnerSurface(current *model.OAuthClient, input UpdateClientInput) error {
+	if input.ExpectedOwner == nil {
+		return nil
+	}
+	if !s.actorIsConsole(input.ActorClientID) {
+		return newError(ErrProtectedClient, "所有者操作需通过控制台会话完成", nil)
+	}
+	if !scope.ContainsAdmin([]string(current.Scopes)) && !scope.ContainsUser([]string(current.Scopes)) {
+		return nil
+	}
+	// checkProtected has already refused a redirect_uris rewrite on this row.
+	if input.IsActive != nil || input.GrantTypes != nil {
+		return newError(ErrProtectedClient, "持有能力 scope 的客户端只能由控制台维护，所有者仅可改名", nil)
+	}
+	return nil
+}
+
+// findForUpdate resolves the target of a write. With an owner it is the
+// owner-scoped lookup, so the owner surface never sees a row it does not own;
+// without one it is the console's unrestricted lookup.
+func (s Service) findForUpdate(ctx context.Context, id int64, expectedOwner *int64) (*model.OAuthClient, error) {
+	if expectedOwner != nil {
+		return s.Clients.FindOwnedByID(ctx, id, *expectedOwner)
+	}
+	return s.Clients.FindByID(ctx, id)
 }
 
 func toClient(client *model.OAuthClient) Client {
@@ -515,6 +646,7 @@ func toClient(client *model.OAuthClient) Client {
 		GrantTypes:   []string(client.GrantTypes),
 		Scopes:       []string(client.Scopes),
 		IsActive:     active,
+		OwnerUserID:  client.OwnerUserID,
 		CreatedAt:    client.CreatedAt.UTC(),
 		UpdatedAt:    client.UpdatedAt.UTC(),
 	}

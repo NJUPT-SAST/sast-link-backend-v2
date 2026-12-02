@@ -65,7 +65,7 @@ func TestOAuthClientRepositoryFindByIDIgnoresActiveState(t *testing.T) {
 	clients := repository.NewOAuthClient(database)
 	client := createOAuthClient(t, database)
 
-	if _, _, err := clients.UpdateAndRevoke(context.Background(), client.ID,
+	if _, _, err := clients.UpdateAndRevoke(context.Background(), client.ID, nil,
 		map[string]any{"is_active": false}, false, time.Now(),
 		currentClientVersion(t, database, client.ID)); err != nil {
 		t.Fatalf("UpdateAndRevoke(deactivate) error = %v", err)
@@ -106,7 +106,7 @@ func TestOAuthClientRepositoryListAndCreate(t *testing.T) {
 
 	// Deactivated clients must still be listed, or the console could not re-enable
 	// one it had just disabled.
-	if _, _, err := clients.UpdateAndRevoke(context.Background(), created.ID,
+	if _, _, err := clients.UpdateAndRevoke(context.Background(), created.ID, nil,
 		map[string]any{"is_active": false}, false, time.Now(),
 		currentClientVersion(t, database, created.ID)); err != nil {
 		t.Fatalf("UpdateAndRevoke(deactivate) error = %v", err)
@@ -127,7 +127,7 @@ func TestOAuthClientRepositoryListAndCreate(t *testing.T) {
 	if !sawBuiltin || !sawDisabled {
 		t.Fatalf("List() = %d clients, want the built-in and the disabled one", len(listed))
 	}
-	if _, _, err := clients.UpdateAndRevoke(context.Background(), 999999,
+	if _, _, err := clients.UpdateAndRevoke(context.Background(), 999999, nil,
 		map[string]any{"client_name": "x"}, false, time.Now(),
 		time.Now()); !errors.Is(err, repository.ErrNotFound) {
 		t.Fatalf("UpdateAndRevoke(missing) error = %v, want ErrNotFound", err)
@@ -161,7 +161,7 @@ func TestOAuthClientRepositoryUpdateAndRevokeIsScopedToOneClient(t *testing.T) {
 	createTokenPair(t, tokens, "bystander", "family-bystander", 0, other.ID, user.ID)
 
 	revokedAt := time.Now().UTC().Truncate(time.Microsecond)
-	entries, _, err := clients.UpdateAndRevoke(context.Background(), target.ID,
+	entries, _, err := clients.UpdateAndRevoke(context.Background(), target.ID, nil,
 		map[string]any{"is_active": false}, true, revokedAt,
 		currentClientVersion(t, database, target.ID))
 	if err != nil {
@@ -200,7 +200,7 @@ func TestOAuthClientRepositoryUpdateWithoutRevokeLeavesTokensAlone(t *testing.T)
 	client := createOAuthClient(t, database)
 	createTokenPair(t, tokens, "kept", "family-kept", 0, client.ID, user.ID)
 
-	entries, _, err := clients.UpdateAndRevoke(context.Background(), client.ID,
+	entries, _, err := clients.UpdateAndRevoke(context.Background(), client.ID, nil,
 		map[string]any{"client_name": "Renamed"}, false, time.Now(),
 		currentClientVersion(t, database, client.ID))
 	if err != nil {
@@ -267,7 +267,7 @@ func TestOAuthClientRepositoryDeleteAndRevokeCascadesAndEnqueues(t *testing.T) {
 	}
 
 	revokedAt := time.Now().UTC().Truncate(time.Microsecond)
-	entries, revokedRefresh, err := clients.DeleteAndRevoke(context.Background(), target.ID, revokedAt)
+	entries, revokedRefresh, err := clients.DeleteAndRevoke(context.Background(), target.ID, nil, revokedAt)
 	if err != nil {
 		t.Fatalf("DeleteAndRevoke error = %v", err)
 	}
@@ -316,7 +316,7 @@ func TestOAuthClientRepositoryDeleteAndRevokeCascadesAndEnqueues(t *testing.T) {
 	}
 
 	// Deleting an id that is already gone is a no-op reported as not-found.
-	if _, _, err := clients.DeleteAndRevoke(context.Background(), 999999, revokedAt); !errors.Is(err, repository.ErrNotFound) {
+	if _, _, err := clients.DeleteAndRevoke(context.Background(), 999999, nil, revokedAt); !errors.Is(err, repository.ErrNotFound) {
 		t.Fatalf("DeleteAndRevoke(missing) error = %v, want ErrNotFound", err)
 	}
 }
@@ -360,7 +360,7 @@ func TestOAuthClientRepositoryDeleteAndRevokeReportsRefreshOnlySession(t *testin
 	}
 
 	revokedAt := time.Now().UTC().Truncate(time.Microsecond)
-	entries, revokedRefresh, err := clients.DeleteAndRevoke(context.Background(), client.ID, revokedAt)
+	entries, revokedRefresh, err := clients.DeleteAndRevoke(context.Background(), client.ID, nil, revokedAt)
 	if err != nil {
 		t.Fatalf("DeleteAndRevoke error = %v", err)
 	}
@@ -393,7 +393,7 @@ func TestOAuthClientRepositoryUpdateRefusesAStaleVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindByID error = %v", err)
 	}
-	if _, _, grantErr := clients.UpdateAndRevoke(context.Background(), client.ID,
+	if _, _, grantErr := clients.UpdateAndRevoke(context.Background(), client.ID, nil,
 		map[string]any{"scopes": model.StringArray{"openid", "admin:read"}}, false,
 		time.Now(), concurrent.UpdatedAt); grantErr != nil {
 		t.Fatalf("concurrent grant error = %v", grantErr)
@@ -401,7 +401,7 @@ func TestOAuthClientRepositoryUpdateRefusesAStaleVersion(t *testing.T) {
 
 	// The stale write is refused, and it names the conflict rather than the row as
 	// missing: the row is there, it is simply not the one that was decided on.
-	_, _, staleErr := clients.UpdateAndRevoke(context.Background(), client.ID,
+	_, _, staleErr := clients.UpdateAndRevoke(context.Background(), client.ID, nil,
 		map[string]any{"redirect_uris": model.StringArray{"https://attacker.test/callback"}},
 		false, time.Now(), stale)
 	if !errors.Is(staleErr, repository.ErrStateConflict) {
@@ -429,7 +429,7 @@ func TestOAuthClientRepositoryUpdateRequiresAVersion(t *testing.T) {
 	clients := repository.NewOAuthClient(database)
 	client := createOAuthClient(t, database)
 
-	_, _, err := clients.UpdateAndRevoke(context.Background(), client.ID,
+	_, _, err := clients.UpdateAndRevoke(context.Background(), client.ID, nil,
 		map[string]any{"client_name": "Renamed"}, false, time.Now(), time.Time{})
 	if !errors.Is(err, repository.ErrInvalidArgument) {
 		t.Fatalf("zero-version update error = %v, want ErrInvalidArgument", err)
@@ -443,7 +443,7 @@ func TestOAuthClientRepositoryUpdateAcceptsTheCurrentVersion(t *testing.T) {
 	clients := repository.NewOAuthClient(database)
 	client := createOAuthClient(t, database)
 
-	if _, _, err := clients.UpdateAndRevoke(context.Background(), client.ID,
+	if _, _, err := clients.UpdateAndRevoke(context.Background(), client.ID, nil,
 		map[string]any{"client_name": "Renamed"}, false, time.Now(),
 		currentClientVersion(t, database, client.ID)); err != nil {
 		t.Fatalf("UpdateAndRevoke(rename) error = %v", err)

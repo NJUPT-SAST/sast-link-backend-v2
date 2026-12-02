@@ -86,6 +86,37 @@ func (r *OAuthClientRepository) FindByID(ctx context.Context, id int64) (*model.
 	return nil, fmt.Errorf("find OAuth client by ID: %w", err)
 }
 
+// FindOwnedByID is FindByID scoped to an owner: a row owned by someone else is
+// indistinguishable from a missing one, so the owner surface never confirms that
+// an id exists. owner must be positive.
+func (r *OAuthClientRepository) FindOwnedByID(ctx context.Context, id, owner int64) (*model.OAuthClient, error) {
+	if owner <= 0 {
+		return nil, fmt.Errorf("%w: owner ID must be positive", ErrInvalidArgument)
+	}
+	var client model.OAuthClient
+	err := r.database.WithContext(ctx).Where("id = ? AND owner_user_id = ?", id, owner).First(&client).Error
+	if err == nil {
+		return &client, nil
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	return nil, fmt.Errorf("find owned OAuth client by ID: %w", err)
+}
+
+// ListByOwner returns the registrations an owner is responsible for, disabled
+// ones included, ordered by ID like List.
+func (r *OAuthClientRepository) ListByOwner(ctx context.Context, owner int64) ([]model.OAuthClient, error) {
+	if owner <= 0 {
+		return nil, fmt.Errorf("%w: owner ID must be positive", ErrInvalidArgument)
+	}
+	var clients []model.OAuthClient
+	if err := r.database.WithContext(ctx).Where("owner_user_id = ?", owner).Order("id").Find(&clients).Error; err != nil {
+		return nil, fmt.Errorf("list owned OAuth clients: %w", err)
+	}
+	return clients, nil
+}
+
 // List returns every registered client, disabled ones included, ordered by ID.
 // Deliberately unpaginated — client registrations are an administrative handful,
 // not an open-ended collection.
@@ -145,12 +176,18 @@ func (r *OAuthClientRepository) Create(ctx context.Context, client *model.OAuthC
 // row that no longer exists, so re-deciding here would apply a verdict the
 // operator never made.
 //
-// Returns ErrNotFound when the client does not exist, ErrStateConflict when the
-// row changed since it was read, and ErrInvalidArgument when expectedUpdatedAt
-// is the zero time.
+// expectedOwner, when non-nil, constrains the locked row to that owner inside
+// the transaction. The owner surface's read-then-write would otherwise race an
+// administrator reassigning the client in between, and a write landing on a row
+// the caller no longer owns is exactly what ownership is meant to prevent.
+//
+// Returns ErrNotFound when the client does not exist (or is not owned by
+// expectedOwner), ErrStateConflict when the row changed since it was read, and
+// ErrInvalidArgument when expectedUpdatedAt is the zero time.
 func (r *OAuthClientRepository) UpdateAndRevoke(
 	ctx context.Context,
 	id int64,
+	expectedOwner *int64,
 	fields map[string]any,
 	revokeTokens bool,
 	revokedAt time.Time,
@@ -165,6 +202,9 @@ func (r *OAuthClientRepository) UpdateAndRevoke(
 	if expectedUpdatedAt.IsZero() {
 		return nil, 0, fmt.Errorf("%w: expected updated_at is required", ErrInvalidArgument)
 	}
+	if expectedOwner != nil && *expectedOwner <= 0 {
+		return nil, 0, fmt.Errorf("%w: owner ID must be positive", ErrInvalidArgument)
+	}
 	var entries []model.BlacklistEntry
 	var revokedRefresh int64
 	err := r.database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
@@ -173,10 +213,12 @@ func (r *OAuthClientRepository) UpdateAndRevoke(
 		// redirect_uris of a client that a concurrent console request granted
 		// admin:read to in the gap, and that client's authorization codes would then
 		// carry a capability scope to a host of the caller's choosing.
+		lockQuery := transaction.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("id = ?", id)
+		if expectedOwner != nil {
+			lockQuery = lockQuery.Where("owner_user_id = ?", *expectedOwner)
+		}
 		var locked model.OAuthClient
-		lockErr := transaction.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
-			Where("id = ?", id).
-			Take(&locked).Error
+		lockErr := lockQuery.Take(&locked).Error
 		if errors.Is(lockErr, gorm.ErrRecordNotFound) {
 			return ErrNotFound
 		}
@@ -225,23 +267,34 @@ func (r *OAuthClientRepository) UpdateAndRevoke(
 // The final parent delete runs after in-flight rotations finish, so their new
 // tokens are included in the outbox before FK cascades remove metadata.
 //
+// expectedOwner has the same meaning as on UpdateAndRevoke: non-nil confines the
+// delete to the owner's row, and a client owned by someone else reads as missing.
+//
 // Returns ErrNotFound when the client does not exist.
 func (r *OAuthClientRepository) DeleteAndRevoke(
 	ctx context.Context,
 	id int64,
+	expectedOwner *int64,
 	revokedAt time.Time,
 ) ([]model.BlacklistEntry, int64, error) {
 	if id <= 0 {
 		return nil, 0, fmt.Errorf("%w: client ID must be positive", ErrInvalidArgument)
+	}
+	if expectedOwner != nil && *expectedOwner <= 0 {
+		return nil, 0, fmt.Errorf("%w: owner ID must be positive", ErrInvalidArgument)
 	}
 	var entries []model.BlacklistEntry
 	var revokedRefresh int64
 	err := r.database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
 		// Block new grant/code writers and pair validation, but allow an
 		// already-running refresh's FK KEY SHARE to finish before family locks.
+		lockQuery := transaction.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+			Select("id").Where("id = ?", id)
+		if expectedOwner != nil {
+			lockQuery = lockQuery.Where("owner_user_id = ?", *expectedOwner)
+		}
 		var client model.OAuthClient
-		if err := transaction.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
-			Select("id").Where("id = ?", id).Take(&client).Error; err != nil {
+		if err := lockQuery.Take(&client).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}

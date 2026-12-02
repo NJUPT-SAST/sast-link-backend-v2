@@ -1088,6 +1088,67 @@ GET /departments
 - 与后端枚举同源，新增部门时目录同步更新——集成方不应在本地维护 key→展示名映射，那会在下一次扩枚举时漂移
 - 七个部门名称是组织公开事实，无需认证也无个人数据，不限流（纯静态响应）
 
+
+### 3.8 我的应用（OAuth 客户端所有者面）
+
+```
+GET    /user/oauth-clients
+GET    /user/oauth-clients/:id
+PUT    /user/oauth-clients/:id
+POST   /user/oauth-clients/:id/rotate-secret
+DELETE /user/oauth-clients/:id
+```
+
+**Headers**: `Authorization: Bearer <access_token>`（需 `lecturer` / `manager` / `admin` 角色），委派调用需 `user:read`（查询）或 `user:write`（写）scope
+
+**说明**：
+
+- 每个 OAuth 客户端都有一名**所有者**（`owner_user_id`）：控制台注册时默认为操作的管理员、也可指定；所有者必须是讲师及以上的在职账号。内置客户端与 V025 之前的存量客户端没有所有者（`owner_user_id: null`，"未认领"），由管理员在控制台认领。
+- 本组接口只作用于**当前用户名下**的客户端（`owner_user_id` = 自己）。不是自己的 id 一律返回 `404`/`40402`，不区分"不存在"与"不是你的"。
+- 所有者可做：改名、停用/启用、改 `grant_types`、对**不含能力 scope**（`admin:*` / `user:*`）的客户端改 `redirect_uris`、轮换 `client_secret`（`third_party`）、删除。所有者**不能**改 `scopes` 与 `owner_user_id`——这两项是控制台动作（§6.8），请求体携带即 `400`。
+- **写操作要求当前凭证是控制台会话**：持 `user:write` 的委派 token 只能查询（列表 / 详情），任何写返回 `403`/`40300`。所有者的客户端面向其他用户签发授权码，改它的回调地址不是"改自己的资料"，不在 user scope 的承诺范围内。
+- **持能力 scope 的客户端，所有者只能改名或删除**：停用是运维的 kill switch，所有者自行启用或改 `grant_types` 会推翻管理决定，返回 `403`/`40300`；删除是收回能力，允许。
+- 轮换密钥响应带 `Cache-Control: no-store`，明文只出现一次。
+- 删除与控制台删除是同一事务：级联撤销该客户端全部 token，`200` 消息里会写明撤销数量。
+- 所有者被降级为 `member` 后入口被角色门挡住，但客户端照常运行；管理员可在控制台改所有者。所有者账号被物理清除时 `owner_user_id` 置 NULL，客户端变为"未认领"。
+- 审计：`oauth_client_update` / `oauth_client_rotate_secret` / `oauth_client_delete`（无 `admin_` 前缀，与 `/user` 面其他动作一致）。
+
+**GET /user/oauth-clients Response** `200`:
+
+```json
+{
+  "clients": [
+    {
+      "id": 3,
+      "client_id": "9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5",
+      "client_name": "Evento",
+      "client_type": "third_party",
+      "redirect_uris": ["https://evento.sast.fun/oauth"],
+      "grant_types": ["authorization_code", "refresh_token"],
+      "scopes": ["openid", "profile"],
+      "is_active": true,
+      "owner_user_id": 12,
+      "created_at": "2026-05-28T12:00:00Z",
+      "updated_at": "2026-05-28T12:00:00Z"
+    }
+  ]
+}
+```
+
+**PUT /user/oauth-clients/:id Request**（部分更新，省略的字段不变）:
+
+```json
+{ "client_name": "Evento 2", "is_active": false }
+```
+
+**POST /user/oauth-clients/:id/rotate-secret Response** `200`:
+
+```json
+{ "id": 3, "client_secret": "3K7mDzX434GbFm9YAePJ9FXQNjT6MF0U" }
+```
+
+**错误码**：`40000`（含携带 `scopes` / `owner_user_id`、`redirect_uris` 非法、对无 `client_secret` 的 `first_party` 客户端轮换）、`40100`、`40300`（角色不足；委派 token 发起写操作；对能力 scope 客户端改 `redirect_uris` / `is_active` / `grant_types`）、`40402`（不存在或不在名下）、`40900`（并发修改：行已被他人改动，刷新后重试）。
+
 ---
 
 ## 4. 第三方账号绑定（Identities）
@@ -2155,12 +2216,15 @@ GET /admin/oauth-clients
       "grant_types": ["authorization_code", "refresh_token"],
       "scopes": ["openid", "profile"],
       "is_active": true,
+      "owner_user_id": 12,
       "created_at": "2026-05-28T12:00:00Z",
       "updated_at": "2026-05-28T12:00:00Z"
     }
   ]
 }
 ```
+
+**字段**：`owner_user_id` 为客户端所有者（讲师及以上在职账号）；内置客户端与 V025 之前的存量为 `null`（"未认领"），管理员可通过 §6.8 认领。
 
 ---
 
@@ -2180,7 +2244,8 @@ POST /admin/oauth-clients
   "client_type": "third_party",
   "redirect_uris": ["https://app.example.com/callback"],
   "grant_types": ["authorization_code", "refresh_token"],
-  "scopes": ["openid", "profile"]
+  "scopes": ["openid", "profile"],
+  "owner_user_id": 12
 }
 ```
 
@@ -2197,6 +2262,7 @@ POST /admin/oauth-clients
   "grant_types": ["authorization_code", "refresh_token"],
   "scopes": ["openid", "profile"],
   "is_active": true,
+  "owner_user_id": 12,
   "created_at": "2026-05-28T12:00:00Z",
   "updated_at": "2026-05-28T12:00:00Z"
 }
@@ -2204,6 +2270,7 @@ POST /admin/oauth-clients
 
 **说明**:
 
+- `owner_user_id`（可选）：客户端所有者，必须是讲师及以上的在职账号——用户不存在返回 `404`，角色不符或已注销返回 `400`。省略时默认为当前操作的管理员。所有者可在「我的应用」（§3.8）自行管理该客户端；内置客户端不可设置所有者。
 - `first_party` 不返回 `client_secret`：它是公开客户端，仅靠 PKCE。PKCE 对 `third_party` 同样强制，两者的差别只是后者还需再带 `client_secret`。
 - `scopes` 对两类客户端一律生效：注册 `["openid"]` 的客户端请求 `profile` 会被 `/oauth/authorize` 拒绝，需要新增 scope 就得改注册（留下 `update_oauth_client` 审计行）。
   - 其他边界：`client_id` 由服务端随机生成，无法冒充内置客户端；`first_party` token 的 `azp` 不等于 `INTERNAL_OAUTH_CLIENT_ID`，因此**打不到内部接口**（`/user/*`、`/auth/*`）；同意页展示的是服务端暂存的 scope，不是同意 URL 里的值。
@@ -2244,7 +2311,8 @@ PUT /admin/oauth-clients/:id
   "redirect_uris": ["https://new-app.example.com/callback"],
   "grant_types": ["authorization_code", "refresh_token"],
   "scopes": ["openid", "profile"],
-  "is_active": false
+  "is_active": false,
+  "owner_user_id": 12
 }
 ```
 
@@ -2266,7 +2334,8 @@ PUT /admin/oauth-clients/:id
 
 **说明**:
 
-- 五个字段可改，均为可选；未出现的字段保持不变：`client_name`、`redirect_uris`、`grant_types`、`scopes`、`is_active`。
+- 六个字段可改，均为可选；未出现的字段保持不变：`client_name`、`redirect_uris`、`grant_types`、`scopes`、`is_active`、`owner_user_id`。
+- `owner_user_id` 改所有者（控制台专属，所有者面 §3.8 不能提交该字段）：目标必须是讲师及以上的在职账号（用户不存在 `404`/`40401`，角色不符或已注销 `400`）；内置客户端不可设所有者（`403`）。审计 detail 以 `owner_user_id` 记录新值。所有者被降级不触发任何自动动作——所有者面被角色门挡住，客户端照常运行，由管理员决定是否改所有者。
 - `client_id`、`client_secret`、`client_type`、`id` **不可修改**，请求中出现这些字段返回 `400`（strict decoder 拒未知字段，而非静默忽略）——标识符只能由服务端生成，管理员不能把自己的客户端注册成既有标识符。`client_type` 同样不可就地翻转：它决定客户端的凭据模型（有无 `client_secret`）与 scope 授予规则，翻转而不重发 secret 会产生无凭据的第三方客户端；换类型请重新注册一个客户端。
 - `scopes` 中出现 `admin:read` / `admin:write` 即授予委派管理，前置条件与注册接口完全一致（见 §6.7）。判定基于**合并后的状态**而非本次提交的字段：给已持有 admin scope 的客户端单独追加 `refresh_token` 是允许的——`/admin` 角色门从数据库行读取主体角色，刷新不拓宽谁能用它（携带能力 scope 的 refresh family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶，见 §5.4）；但向已持有能力 scope 的客户端改写 `redirect_uris`（`403`）、或在授予能力 scope 的同一次请求中改写 `redirect_uris`（`400`）都会被拒，拆包请求无法绕过。
 - **已持有能力 scope 的客户端受额外保护**（均返回 `403`）：不可改写 `redirect_uris`（能力级授权码被投递到运维人员自选的主机，等于把整个授权交出去）；只能由控制台维护，委派 token 对其任何字段的修改都会被拒。停用它仍然允许，那是委派管理的 kill switch。
@@ -2364,7 +2433,7 @@ GET /admin/audit-logs
 
 **说明**：时间参数必须带时区偏移（如 `2026-07-01T00:00:00Z`），不带偏移返回 `400` —— `created_at` 是 `timestamptz`，擅自按 UTC 解释会使窗口偏移数小时。`end_time` 早于 `start_time` 返回 `400`。排序为 `created_at DESC, id DESC`（`id` 用于同一时刻内的稳定分页）。
 
-管理端写操作在审计日志中的 `action` 为 `admin_user_create` / `admin_user_update` / `admin_user_delete` / `admin_user_restore`（`resource = user`）、`user_purge`（retention worker 物理清除已过宽限期的注销账号，`user_id` / `actor_client_id` 均为 NULL，`detail` 无 PII，台账用途）与 `admin_oauth_client_create` / `admin_oauth_client_update`（`resource = oauth_client`）。OAuth 侧的 `action` 包括 `oauth_grant_revoke`（用户在授权应用列表撤销某个客户端，`resource = oauth`）。失败的操作同样记录，`success = false` 且 `err_code` 为对应业务码。`detail.changed_fields` 只记字段名，不记提交值——`redirect_uris` 列表冗长，事后要问的是「管理员改了哪些属性、是否切断了现有会话」。委派管理能力的变化是唯一的例外，会额外记录取值：`admin_scope_granted`（本次授予的 admin scope 列表）、`admin_scope_revoked`（布尔）与 `scopes_removed`（被移除的 scope 列表）。复盘管理事件时，首先需要知道「这个客户端不再持有哪些 scope」，而字段名加事后快照推不出这一点。
+管理端写操作在审计日志中的 `action` 为 `admin_user_create` / `admin_user_update` / `admin_user_delete` / `admin_user_restore`（`resource = user`）、`user_purge`（retention worker 物理清除已过宽限期的注销账号，`user_id` / `actor_client_id` 均为 NULL，`detail` 无 PII，台账用途）与 `admin_oauth_client_create` / `admin_oauth_client_update` / `admin_oauth_client_rotate_secret` / `admin_oauth_client_delete`（`resource = oauth_client`；所有者面「我的应用」的同类操作记为无前缀的 `oauth_client_update` / `oauth_client_rotate_secret` / `oauth_client_delete`，改所有者时 `detail.owner_user_id` 记新值，注册时记最终生效的所有者）。OAuth 侧的 `action` 包括 `oauth_grant_revoke`（用户在授权应用列表撤销某个客户端，`resource = oauth`）。失败的操作同样记录，`success = false` 且 `err_code` 为对应业务码。`detail.changed_fields` 只记字段名，不记提交值——`redirect_uris` 列表冗长，事后要问的是「管理员改了哪些属性、是否切断了现有会话」。委派管理能力的变化是唯一的例外，会额外记录取值：`admin_scope_granted`（本次授予的 admin scope 列表）、`admin_scope_revoked`（布尔）与 `scopes_removed`（被移除的 scope 列表）。复盘管理事件时，首先需要知道「这个客户端不再持有哪些 scope」，而字段名加事后快照推不出这一点。
 
 `user_name` 是展示字段：随查询取回对应用户显示名，best-effort。软删除（`state = is_deleted`）的行仍在表里，名字照常返回；仅当用户行被物理删除、或显示名回查失败时为 `null`，此时前端应回退显示 `user_id`。
 

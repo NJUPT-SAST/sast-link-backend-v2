@@ -381,6 +381,8 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 		Audit:     audit,
 		// Default random source and hashing; see auth.ClientSecretHasher.
 		Secrets: auth.ClientSecretHasher{},
+		// Every create resolves an owner, so the directory is required, not optional.
+		Users: users,
 		// The same client the internal API pins its azp gate to; disabling it locks everyone out of login.
 		ProtectedClientID: cfg.InternalOAuthClientID,
 	}

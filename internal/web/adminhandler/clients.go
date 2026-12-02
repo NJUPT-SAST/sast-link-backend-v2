@@ -35,6 +35,9 @@ type createClientRequest struct {
 	RedirectURIs []string `json:"redirect_uris" binding:"required,min=1"`
 	GrantTypes   []string `json:"grant_types" binding:"required,min=1"`
 	Scopes       []string `json:"scopes" binding:"required,min=1"`
+	// OwnerUserID names the member responsible for the registration; omitted
+	// means the acting administrator.
+	OwnerUserID *int64 `json:"owner_user_id"`
 }
 
 // CreateClient registers a new OAuth client.
@@ -55,6 +58,7 @@ func (h Handler) CreateClient(c *gin.Context) {
 		RedirectURIs:  req.RedirectURIs,
 		GrantTypes:    req.GrantTypes,
 		Scopes:        req.Scopes,
+		OwnerUserID:   req.OwnerUserID,
 		AdminUserID:   principal.UserID,
 		ActorClientID: principal.ClientID,
 		ClientIP:      c.ClientIP(),
@@ -85,6 +89,9 @@ type updateClientRequest struct {
 	IsActive     *bool     `json:"is_active"`
 	GrantTypes   *[]string `json:"grant_types"`
 	Scope        *[]string `json:"scopes"`
+	// OwnerUserID reassigns the registration. Console only; the owner surface's
+	// request type has no such field.
+	OwnerUserID *int64 `json:"owner_user_id"`
 }
 
 // UpdateClient applies a partial update to a registration.
@@ -113,6 +120,7 @@ func (h Handler) UpdateClient(c *gin.Context) {
 		IsActive:      req.IsActive,
 		GrantTypes:    req.GrantTypes,
 		Scope:         req.Scope,
+		OwnerUserID:   req.OwnerUserID,
 		AdminUserID:   principal.UserID,
 		ActorClientID: principal.ClientID,
 		ClientIP:      c.ClientIP(),
