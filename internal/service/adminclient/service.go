@@ -170,12 +170,15 @@ type auditParams struct {
 	// the console, recorded as ConsoleClientID.
 	ActorClientID string
 	Action        string
-	ResourceID    *string
-	Success       bool
-	ErrCode       int
-	ClientIP      string
-	UserAgent     string
-	Detail        map[string]any
+	// Resource is audit_logs.resource; empty means the registry's own
+	// ("oauth_client"). The request flow names its tickets instead.
+	Resource   string
+	ResourceID *string
+	Success    bool
+	ErrCode    int
+	ClientIP   string
+	UserAgent  string
+	Detail     map[string]any
 }
 
 // audit records an admin action. Failures are logged, never returned: losing an
@@ -190,7 +193,7 @@ func (s Service) audit(ctx context.Context, params auditParams) {
 	entry := &model.AuditLog{
 		UserID:        &params.AdminUserID,
 		Action:        action,
-		Resource:      auditResource,
+		Resource:      shared.CoalesceString(params.Resource, auditResource),
 		ResourceID:    params.ResourceID,
 		Success:       &success,
 		ClientIP:      shared.NullableString(params.ClientIP),

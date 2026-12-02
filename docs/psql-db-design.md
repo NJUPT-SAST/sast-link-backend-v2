@@ -716,6 +716,58 @@ import，把事务交给服务层会破掉分层。
   drop 它——那是 V001 的，还有四张表在用
 - `college` 直接复用 `college_enum`，不新造枚举
 
+## 工单模式约定
+
+校友建号申请（`alumni_requests`）与 OAuth 客户端注册申请（`oauth_client_requests`）是同一种东西的两个 kind：一张已校验的申请快照 + 管理员 verdict。两者共用下列约定，新的申请类需求按同一模式接入，不另起一套。
+
+- **列词汇**：`status ∈ {pending, approved, rejected}`、`reject_reason`、`reviewed_by/at`、`client_ip`（永不回显）、`created_at/updated_at`（复用 `update_updated_at_column`）；kind 专属结果列各自命名（`created_user_id` / `created_client_pk`）。status 用 TEXT + CHECK 还是 PG enum 沿用各表现状，不再新增只服务一张表的 enum type。
+- **状态机**：`pending → approved | rejected`，终态不可再变；重复处理 → `42204`「申请已被处理」，所有 kind 共用一个码。
+- **审批事务**：`SELECT ... FOR UPDATE` 锁工单 → kind 专属体 → 写 verdict（+ kind 专属审计行）同一事务，事务体在仓储层。双击按钮的第二个请求等锁后读到 verdict，返回 `42204`。
+- **审计**：`<kind>_request_submit` / `<kind>_request_approve` / `<kind>_request_reject`（申请人侧无 `admin_` 前缀，审批侧有），detail 共键 `reason`，kind 专属键各自追加。
+- **保留期**：一个旋钮 `RETENTION_REQUEST_TICKET_AGE` 覆盖所有已审阅工单，自 `reviewed_at` 起算；pending 永不清。仓储按 `deleteBatch` 泛型各写一个方法，worker 的 sweep 表各加一行。
+- **配额**：per-subject 固定窗口限流（Redis 不可用时 fail-open）。
+- **控制台**：`/admin/requests/<kind>` 工单中心，kind 用路径段；队列外壳共享，详情面板与审批对话框按 kind。
+
+两种 kind 不对称的地方照实保留：校友申请人没有账号（公开入口、邮件通知、`notified_at` 积压），讲师申请人有账号（`/user` 入口、站内可见、工单随账号 CASCADE）。
+
+## oauth_client_requests OAuth 客户端注册申请
+
+```sql
+CREATE TABLE oauth_client_requests (
+    id                 BIGSERIAL PRIMARY KEY,
+    requester_user_id  BIGINT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    client_name        TEXT NOT NULL,
+    description        TEXT NOT NULL DEFAULT '',
+    client_type        client_enum NOT NULL,
+    redirect_uris      TEXT[] NOT NULL,
+    grant_types        TEXT[] NOT NULL,
+    scopes             TEXT[] NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'pending'
+                       CHECK (status IN ('pending', 'approved', 'rejected')),
+    reject_reason      TEXT NOT NULL DEFAULT '',
+    created_client_pk  BIGINT REFERENCES oauth_clients(id) ON DELETE SET NULL,
+    claimed_at         TIMESTAMPTZ,
+    reviewed_by        BIGINT REFERENCES "user"(id) ON DELETE SET NULL,
+    reviewed_at        TIMESTAMPTZ,
+    client_ip          TEXT NOT NULL DEFAULT '',
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- idx_oauth_client_requests_status_created (status, created_at DESC)：审批队列
+-- idx_oauth_client_requests_requester (requester_user_id, created_at DESC)：我的申请
+-- trg_oauth_client_requests_updated_at → update_updated_at_column()
+```
+
+**行是已校验的快照**：提交时用控制台注册同一套校验器（`internal/service/adminclient/validate.go`）归一化后落库，审批时再按**当时**规则复核一遍——scope 被撤回、`redirect_uri` 规则收紧都不会把一条旧申请直接注册出去，而是拒绝并留给管理员驳回。`admin:*` 在提交时即拒：admin scope 只能由操作员在控制台授予；`user:*` 可以申请，批准即授予，且含 `user:*` 的申请只能由控制台会话批准（与 `checkCapabilityScopeGrant` 同一条规则）。
+
+**批准**：事务外先按当时规则复核快照（不合法 → `400`，verdict 不写）；**事务内**（`ApproveRequest`）：锁工单 → 以 `FOR SHARE` 重读申请人 `role` / `state`（降级为 member 或已注销 → `ErrRequesterIneligible`，verdict 不写；工单 → 用户的锁序与 alumni recover 一致）→ 插入 `oauth_clients` 行（`owner_user_id` = 申请人；`third_party` 创建为 `is_active = false`、`client_secret` 为 NULL）→ 写 verdict。机密客户端"无 hash"是刻意的瞬态：`oauth.Service.authenticateClient` 以 hash 是否存在判 public/confidential，无 hash 的 third_party 行若可达就等于公开客户端，因此 `adminclient.UpdateClient` 拒绝对它设 `is_active = true`，authorize / token 两端都走 `FindActiveByClientID`，inactive 期间不可达。
+
+**领取事务**（`ClaimSecret`）：锁工单（`approved` 且 `claimed_at IS NULL` 且 requester = 本人）→ 锁客户端行（hash 仍为 NULL，否则 `ErrSecretAlreadyClaimed`）→ 写 hash + `is_active = true` + `claimed_at`。明文由服务层生成、只在响应里出现一次，数据库与审计都只见到 hash；领取要求控制台会话（委派 token 403），明文不能被代领。
+
+**CASCADE 与 SET NULL**：申请人账号被物理清除时工单随之消失（已批准的也是——客户端保留，`owner_user_id` 置 NULL 变未认领）；客户端被删除时 `created_client_pk` 置 NULL，工单历史保留，`client_id` 读作 null。
+
+**保留期**：`DeleteExpiredOAuthClientRequests` 在 alumni 谓词（`status <> 'pending' AND reviewed_at IS NOT NULL AND reviewed_at < ?`）之外多留一类行：**已批准、third_party、尚未领取**（`claimed_at IS NULL`）——领取以工单为键，清掉它会把客户端永久留在未激活、无密钥的状态，只能删除后重新申请。公开客户端没有密钥可领，其已批准工单按时清理。
+
 ## oauth_grants 授权记录
 
 V009 新增。记录用户在同意页**授权过哪些应用**（consent history），是「已授权应用」列表

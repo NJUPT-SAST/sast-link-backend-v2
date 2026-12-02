@@ -292,6 +292,14 @@ func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*Up
 		s.auditUpdate(ctx, input, false, errorCode(ownerErr), 0, &current.ClientID, nil)
 		return nil, ownerErr
 	}
+	if input.IsActive != nil && *input.IsActive && current.ClientSecretHash == nil &&
+		current.ClientType == model.ClientTypeThirdParty {
+		// The token endpoint reads a client without a hash as public, so an
+		// activated confidential client that has not claimed its secret yet would
+		// authenticate by PKCE alone. It stays inactive until the claim writes one.
+		s.auditUpdate(ctx, input, false, ErrProtectedClient.Code, 0, &current.ClientID, nil)
+		return nil, newError(ErrProtectedClient, "该客户端尚未生成密钥，激活前请先由申请人领取", nil)
+	}
 	// After checkProtected, so a protected-target refusal names that reason rather
 	// than a scope rule the operator cannot act on. Both key on the stored row.
 	nextScopes, mergeErr := mergedRegistration(current, input)
@@ -441,7 +449,13 @@ func (s Service) RotateClientSecret(ctx context.Context, input RotateClientSecre
 		return nil, newError(ErrInternal, "查询 OAuth 客户端失败", err)
 	}
 	if current.ClientSecretHash == nil {
+		// A third_party client without a hash is one an approval left for its
+		// applicant to claim; the claim is the first secret, rotation only comes
+		// after. A first_party client has no secret at all.
 		s.auditRotateSecret(ctx, input, &current.ClientID, false, ErrInvalidInput.Code)
+		if current.ClientType == model.ClientTypeThirdParty {
+			return nil, newError(ErrInvalidInput, "该客户端尚未生成密钥，请先由申请人领取", nil)
+		}
 		return nil, newError(ErrInvalidInput, "该客户端是公开客户端，没有 client_secret 可轮换", nil)
 	}
 	// Only the console may rotate a capability client's secret, mirroring

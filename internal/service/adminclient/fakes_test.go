@@ -246,20 +246,26 @@ func protectedClient(id int64) *model.OAuthClient {
 	client := activeClient(id)
 	client.ClientID = testProtectedClientID
 	client.ClientType = model.ClientTypeFirstParty
+	// The built-in client is public: no secret, as the seed registers it.
+	client.ClientSecretHash = nil
 	return client
 }
 
+// activeClient is a registered confidential client, which by construction
+// carries a secret hash.
 func activeClient(id int64) *model.OAuthClient {
 	active := true
+	hash := "$argon2id$existing"
 	return &model.OAuthClient{
-		ID:           id,
-		ClientID:     "existing-client",
-		ClientName:   "Existing",
-		ClientType:   model.ClientTypeThirdParty,
-		RedirectURIs: model.StringArray{"https://existing.test/cb"},
-		GrantTypes:   model.StringArray{"authorization_code"},
-		Scopes:       model.StringArray{"openid"},
-		IsActive:     &active,
+		ID:               id,
+		ClientID:         "existing-client",
+		ClientSecretHash: &hash,
+		ClientName:       "Existing",
+		ClientType:       model.ClientTypeThirdParty,
+		RedirectURIs:     model.StringArray{"https://existing.test/cb"},
+		GrantTypes:       model.StringArray{"authorization_code"},
+		Scopes:           model.StringArray{"openid"},
+		IsActive:         &active,
 	}
 }
 
@@ -280,6 +286,8 @@ func firstPartyClient(id int64) *model.OAuthClient {
 	client := activeClient(id)
 	client.ClientID = "some-first-party-app"
 	client.ClientType = model.ClientTypeFirstParty
+	// A public client is registered without a secret.
+	client.ClientSecretHash = nil
 	return client
 }
 

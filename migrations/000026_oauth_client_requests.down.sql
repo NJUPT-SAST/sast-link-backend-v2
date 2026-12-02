@@ -1,0 +1,2 @@
+DROP TRIGGER trg_oauth_client_requests_updated_at ON oauth_client_requests;
+DROP TABLE oauth_client_requests;
