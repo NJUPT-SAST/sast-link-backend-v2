@@ -191,6 +191,29 @@ func (r *UserRepository) CreateRegistrationWithIdentity(
 }
 
 // FindByID finds a user and its profile and identities by primary key.
+// RoleStateOf reads just the role and state of one account: the owner check
+// needs nothing else, and FindByID preloads the profile and identities.
+func (r *UserRepository) RoleStateOf(ctx context.Context, userID int64) (model.UserRole, model.UserState, error) {
+	if userID <= 0 {
+		// Not-found rather than an argument error: the owner check maps only
+		// ErrNotFound to a caller-visible answer, and a zero id names no user.
+		return "", "", ErrNotFound
+	}
+	var row struct {
+		Role  model.UserRole  `gorm:"column:role"`
+		State model.UserState `gorm:"column:state"`
+	}
+	err := r.database.WithContext(ctx).Model(&model.User{}).
+		Select("role", "state").Where("id = ?", userID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read user role and state: %w", err)
+	}
+	return row.Role, row.State, nil
+}
+
 func (r *UserRepository) FindByID(ctx context.Context, userID int64) (*model.User, error) {
 	var user model.User
 	err := r.database.WithContext(ctx).

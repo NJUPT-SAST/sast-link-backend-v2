@@ -1565,6 +1565,195 @@ paths:
           $ref: "#/components/responses/InternalError"
       security:
         - bearerAuth: []
+  /user/oauth-clients:
+    get:
+      summary: 我的应用列表
+      deprecated: false
+      description: >-
+        当前用户名下（owner_user_id = 自己）的 OAuth 客户端，含已停用的。需 lecturer / manager / admin 角色；
+        委派调用需 user:read 或 user:write scope。
+      operationId: userListOwnedOAuthClients
+      tags:
+        - Owned OAuth Clients
+      parameters: []
+      responses:
+        "200":
+          description: 名下客户端列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminOAuthClientsListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+          description: 未认证（401xx）
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 角色不足（40300）
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
+  /user/oauth-clients/{id}:
+    get:
+      summary: 我的应用详情
+      deprecated: false
+      description: 名下单个客户端；不是自己的 id 一律 404，不区分"不存在"与"不是你的"。
+      operationId: userGetOwnedOAuthClient
+      tags:
+        - Owned OAuth Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: 客户端内部主键
+      responses:
+        "200":
+          description: 客户端
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthClient"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+          description: 未认证（401xx）
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 角色不足（40300）
+        "404":
+          $ref: "#/components/responses/NotFound"
+          description: 不存在或不在名下（40402）
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
+    put:
+      summary: 更新我的应用
+      deprecated: false
+      description: >-
+        所有者的部分更新：client_name、redirect_uris（仅不含能力 scope 的客户端）、grant_types、is_active。
+        请求体没有 scopes 与 owner_user_id 字段，携带即 400——scope 授予与所有者变更是控制台动作。
+        停用会在同一事务内撤销该客户端全部 token。要求控制台会话：持 user:write 的委派 token 只能查询，写返回 403。
+        持能力 scope（admin:* / user:*）的客户端所有者只能改名，其余字段 403。
+      operationId: userUpdateOwnedOAuthClient
+      tags:
+        - Owned OAuth Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client_name:
+                  type: string
+                redirect_uris:
+                  type: array
+                  items:
+                    type: string
+                    format: uri
+                grant_types:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - authorization_code
+                      - refresh_token
+                is_active:
+                  type: boolean
+      responses:
+        "200":
+          description: 更新成功；撤销了 token 时 message 写明
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 角色不足、委派 token 发起写操作、或对能力 scope 客户端改 redirect_uris / is_active / grant_types（40300）
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 行已被并发修改（40900），刷新后重试
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
+    delete:
+      summary: 删除我的应用
+      deprecated: false
+      description: 删除名下客户端并级联撤销其全部 token，与控制台删除同一事务。要求控制台会话，委派 token 返回 403。
+      operationId: userDeleteOwnedOAuthClient
+      tags:
+        - Owned OAuth Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: 已删除；撤销了 token 时 message 写明
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 角色不足，或委派 token 发起删除（40300）
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
+  /user/oauth-clients/{id}/rotate-secret:
+    post:
+      summary: 轮换我的应用密钥
+      deprecated: false
+      description: >-
+        为名下 third_party 客户端重发 client_secret，明文只返回一次（响应 Cache-Control: no-store）。
+        要求当前凭证是控制台会话，委派 token 返回 403；first_party 无 secret 返回 400/40000。
+      operationId: userRotateOwnedOAuthClientSecret
+      tags:
+        - Owned OAuth Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: 新密钥，只此一次
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  client_secret:
+                    type: string
+          headers:
+            Cache-Control:
+              description: no-store，防止缓存返回一次的明文
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
   /badge/{key}:
     get:
       summary: 渲染个人徽标（公开）
@@ -2990,6 +3179,12 @@ paths:
                   example:
                     - openid
                     - profile
+                owner_user_id:
+                  type: integer
+                  description: |
+                    客户端所有者，必须是讲师及以上的在职账号：用户不存在 404/40401，角色不符或已注销 400。
+                    省略时默认为当前操作的管理员。内置客户端不可设置所有者（403）。
+                    不接受 null——null 视同省略。
         required: true
       responses:
         "201":
@@ -3100,6 +3295,13 @@ paths:
                 is_active:
                   type: boolean
                   description: 是否启用
+                owner_user_id:
+                  type: integer
+                  description: |
+                    改所有者（控制台专属；所有者面 /user/oauth-clients/{id} 的请求体没有该字段）。
+                    目标必须是讲师及以上的在职账号：用户不存在 404/40401，角色不符或已注销 400；内置客户端不可设所有者（403）。
+                    只能指定新所有者，不能置空：null 视同省略，所有者不变。「未认领」只来自内置客户端、
+                    V025 之前的存量与所有者账号被物理清除，控制台不产生它。
         required: true
       responses:
         "200":
@@ -4569,6 +4771,13 @@ components:
         is_active:
           type: boolean
           description: 是否启用
+        owner_user_id:
+          type: integer
+          nullable: true
+          description: |
+            客户端所有者（讲师及以上的在职账号）。控制台注册时默认为操作的管理员、也可指定。
+            内置客户端与 V025 之前的存量客户端为 null（"未认领"），由管理员在控制台认领。
+            所有者账号被物理清除时置 null。所有者可在 /user/oauth-clients 自行管理该客户端。
         created_at:
           type: string
           format: date-time

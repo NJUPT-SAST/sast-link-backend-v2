@@ -15,6 +15,10 @@ const auditResource = "oauth_client"
 // ClientRepository persists OAuth client registrations.
 type ClientRepository interface {
 	List(ctx context.Context) ([]model.OAuthClient, error)
+	// ListByOwner and FindOwnedByID are List / FindByID scoped to an owner, so the
+	// owner surface never resolves a row it does not own.
+	ListByOwner(ctx context.Context, owner int64) ([]model.OAuthClient, error)
+	FindOwnedByID(ctx context.Context, id, owner int64) (*model.OAuthClient, error)
 	CountClients(ctx context.Context) (repository.ClientCountSummary, error)
 	Create(ctx context.Context, client *model.OAuthClient) error
 	// FindByID resolves a client regardless of active state, so the update path can
@@ -25,6 +29,9 @@ type ClientRepository interface {
 	// entries that still need revocation delivery plus the count of unrevoked
 	// refresh tokens that were revoked.
 	//
+	// expectedOwner, when non-nil, confines the write to the row that owner holds;
+	// a row owned by someone else answers ErrNotFound.
+	//
 	// expectedUpdatedAt is required and must be the updated_at of the row the
 	// caller's guards were evaluated against. The repository re-reads the row under
 	// a lock and answers ErrStateConflict when it moved, so a guard can never be
@@ -32,6 +39,7 @@ type ClientRepository interface {
 	UpdateAndRevoke(
 		ctx context.Context,
 		id int64,
+		expectedOwner *int64,
 		fields map[string]any,
 		revokeTokens bool,
 		revokedAt time.Time,
@@ -41,10 +49,12 @@ type ClientRepository interface {
 	// the same transaction, returning the access-token entries that still need
 	// revocation delivery plus the count of unrevoked refresh tokens that were
 	// revoked. The revocation runs before the delete so the still-live JTIs can be
-	// enqueued before the ON DELETE CASCADE empties the token tables.
+	// enqueued before the ON DELETE CASCADE empties the token tables. expectedOwner
+	// as on UpdateAndRevoke.
 	DeleteAndRevoke(
 		ctx context.Context,
 		id int64,
+		expectedOwner *int64,
 		revokedAt time.Time,
 	) ([]model.BlacklistEntry, int64, error)
 }
@@ -72,6 +82,10 @@ type CreateClientInput struct {
 	Scopes       []string
 	// AdminUserID is the authenticated administrator, for the audit trail.
 	AdminUserID int64
+	// OwnerUserID names the member responsible for the registration. Nil means the
+	// acting administrator. The service refuses an owner outside OwnerRoles or a
+	// closed account.
+	OwnerUserID *int64
 	// ActorClientID is the azp of the token that authorized this call. Empty means a
 	// console session, which the audit records as ProtectedClientID.
 	ActorClientID string
@@ -90,7 +104,15 @@ type UpdateClientInput struct {
 	IsActive     *bool
 	GrantTypes   *[]string
 	Scope        *[]string
-	AdminUserID  int64
+	// OwnerUserID reassigns the registration to another member. Console only: the
+	// owner surface cannot express it (see ExpectedOwner).
+	OwnerUserID *int64
+	AdminUserID int64
+	// ExpectedOwner, when non-nil, is the owner-surface mode of this call: the
+	// target must be owned by that user, and Scope and OwnerUserID must be absent,
+	// because a scope grant and an ownership change are console decisions. The
+	// audit row then carries the owner-surface action name.
+	ExpectedOwner *int64
 	// ActorClientID is the azp of the token that authorized this call. Empty means a
 	// console session, which the audit records as ProtectedClientID.
 	ActorClientID string
@@ -109,8 +131,11 @@ type Client struct {
 	GrantTypes   []string
 	Scopes       []string
 	IsActive     bool
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	// OwnerUserID is nil for the built-in client and for registrations that
+	// predate ownership.
+	OwnerUserID *int64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // CreateClientResult carries the new registration plus, for a confidential client,
@@ -137,7 +162,10 @@ type UpdateClientResult struct {
 // disabling the client.
 type RotateClientSecretInput struct {
 	ClientPK int64
-	// AdminUserID is the authenticated administrator, for the audit trail.
+	// ExpectedOwner, when non-nil, confines the rotation to the owner's row and
+	// records it under the owner-surface action name.
+	ExpectedOwner *int64
+	// AdminUserID is the authenticated administrator (or owner), for the audit trail.
 	AdminUserID int64
 	// ActorClientID is the azp of the token that authorized this call. Empty means a
 	// console session.
@@ -158,7 +186,10 @@ type RotateClientSecretResult struct {
 // credential and the scope it carried.
 type DeleteClientInput struct {
 	ClientPK int64
-	// AdminUserID is the authenticated administrator, for the audit trail.
+	// ExpectedOwner, when non-nil, confines the deletion to the owner's row and
+	// records it under the owner-surface action name.
+	ExpectedOwner *int64
+	// AdminUserID is the authenticated administrator (or owner), for the audit trail.
 	AdminUserID int64
 	// ActorClientID is the azp of the token that authorized this call. Empty means a
 	// console session.

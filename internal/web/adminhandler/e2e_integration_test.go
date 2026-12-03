@@ -129,6 +129,8 @@ func setupAdminE2E(t *testing.T) *adminE2EHarness {
 		Blacklist: blacklist,
 		Audit:     auditLog,
 		Secrets:   auth.ClientSecretHasher{},
+		// Every create resolves an owner, so the registry needs the directory.
+		Users: users,
 	}
 	adminUserService := adminuser.Service{
 		Users:     users,

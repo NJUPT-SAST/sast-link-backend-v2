@@ -309,7 +309,7 @@ func TestClientDeletionLocksCodesBeforeFamilies(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := repository.NewOAuthClient(db).DeleteAndRevoke(ctx, client.ID, time.Now())
+		_, _, err := repository.NewOAuthClient(db).DeleteAndRevoke(ctx, client.ID, nil, time.Now())
 		done <- err
 	}()
 	waitForSQLLock(t, ctx, db, "%DELETE FROM \"oauth_authorizations\"%")

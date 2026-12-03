@@ -378,7 +378,7 @@ CREATE TABLE audit_logs (
 |---|---|
 |`id`||
 |`user_id`|删除用户后保留日志|
-|`action`|操作类型：register / login / logout / change_password / reset_password / oauth_bind / oauth_unbind / update_profile / upload_avatar / admin_user_update / admin_user_delete / admin_user_restore / admin_oauth_client_create / admin_oauth_client_update / admin_oauth_client_rotate_secret / oauth_authorize / oauth_token / oauth_revoke|
+|`action`|操作类型：register / login / logout / change_password / reset_password / oauth_bind / oauth_unbind / update_profile / upload_avatar / admin_user_update / admin_user_delete / admin_user_restore / admin_oauth_client_create / admin_oauth_client_update / admin_oauth_client_rotate_secret / admin_oauth_client_delete / oauth_client_update / oauth_client_rotate_secret / oauth_client_delete / oauth_authorize / oauth_token / oauth_revoke|
 |`resource`|操作对象类型|
 |`resource_id`|操作对象 ID|
 |`detail`|JSONB 详情，各 action 结构见下文|
@@ -411,8 +411,9 @@ NULL 是有意义的取值：**没有任何 OAuth 凭证授权该操作** ——
 | `update_profile` | `{"changed_fields": ["field1", "field2", ...]}` |
 | `upload_avatar` | `{"avatar_url": "string"}` |
 | 用户管理（`admin_user_update` / `admin_user_delete` / `admin_user_restore`） | `{"target_user_id": 123, ...}` |
-| 客户端注册（`admin_oauth_client_create`） | `{"client_name": "string", "client_type": "third_party", "admin_scope": true}`（`admin_scope` / `user_scope` 仅在提交含对应能力 scope 时出现） |
-| 客户端更新（`admin_oauth_client_update`） | `{"changed_fields": [...], "is_active": bool, "revoked_tokens": 3, "admin_scope_granted": ["admin:write"], "admin_scope_revoked": true, "user_scope_granted": ["user:read"], "user_scope_revoked": true, "scopes_removed": [...]}`（能力字段按发生情况出现） |
+| 客户端注册（`admin_oauth_client_create`） | `{"client_name": "string", "client_type": "third_party", "owner_user_id": 12, "admin_scope": true}`（`admin_scope` / `user_scope` 仅在提交含对应能力 scope 时出现；`owner_user_id` 为最终生效的所有者） |
+| 所有者面客户端操作（`oauth_client_update` / `oauth_client_rotate_secret` / `oauth_client_delete`） | 与下行的 `admin_oauth_client_*` 同形，`resource = oauth_client`，无 `admin_` 前缀以区分所有者与操作员 |
+| 客户端更新（`admin_oauth_client_update`） | `{"changed_fields": [...], "is_active": bool, "owner_user_id": 12, "revoked_tokens": 3, "admin_scope_granted": ["admin:write"], "admin_scope_revoked": true, "user_scope_granted": ["user:read"], "user_scope_revoked": true, "scopes_removed": [...]}`（能力字段按发生情况出现） |
 
 > **历史兼容**：dump 中现有 `audit_logs` 数据为 V1 people_link 迁移产物，detail 格式为
 > `{"source": "people_link_merge", "action_type": "migration", "migrated_at": "...", "needs_password_reset": false}`。
@@ -440,6 +441,7 @@ CREATE TABLE oauth_clients (
     grant_types     TEXT[]           NOT NULL,
     scopes          TEXT[]           NOT NULL DEFAULT '{}'::text[],
     is_active       BOOLEAN          NOT NULL DEFAULT TRUE,
+    owner_user_id   BIGINT           REFERENCES "user"(id) ON DELETE SET NULL,  -- V025：所有者，NULL = 系统/未认领
     created_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
 
@@ -449,6 +451,9 @@ CREATE TABLE oauth_clients (
         CHECK (COALESCE(array_length(grant_types, 1), 0) > 0)
 );
 ```
+
+**所有者（V025）**：`owner_user_id` 是对客户端负责的成员，必须为 lecturer 及以上在职账号（服务层在每次写入 owner 时校验，数据库不复制该规则——角色在 `user` 行上，CHECK 引用不到另一张表）。可空：内置客户端与 V025 前的存量没有合法所有者，NULL 读作"系统 / 未认领"，由管理员在控制台认领。`ON DELETE SET NULL`：客户端是组织的接入资产，不随所有者账号的物理清除而消失，行变为未认领。所有者面（`/user/oauth-clients`）以该列定界，仓储的所有写路径都把 `owner_user_id` 带进 `WHERE ... FOR NO KEY UPDATE` 的锁查询，所有者变更与所有者编辑并发时后者要么命中自己仍持有的行，要么 404。`idx_oauth_clients_owner` 支撑名下列表。
+
 
 |字段名|说明|
 |---|---|

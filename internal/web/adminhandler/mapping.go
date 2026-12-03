@@ -15,16 +15,19 @@ import (
 // than serializing model.OAuthClient, which carries the secret hash: a response
 // type with no such field cannot leak it no matter how the model changes later.
 type clientDTO struct {
-	ID           int64     `json:"id"`
-	ClientID     string    `json:"client_id"`
-	ClientName   string    `json:"client_name"`
-	ClientType   string    `json:"client_type"`
-	RedirectURIs []string  `json:"redirect_uris"`
-	GrantTypes   []string  `json:"grant_types"`
-	Scopes       []string  `json:"scopes"`
-	IsActive     bool      `json:"is_active"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           int64    `json:"id"`
+	ClientID     string   `json:"client_id"`
+	ClientName   string   `json:"client_name"`
+	ClientType   string   `json:"client_type"`
+	RedirectURIs []string `json:"redirect_uris"`
+	GrantTypes   []string `json:"grant_types"`
+	Scopes       []string `json:"scopes"`
+	IsActive     bool     `json:"is_active"`
+	// OwnerUserID is null for the built-in client and for registrations that
+	// predate ownership.
+	OwnerUserID *int64    `json:"owner_user_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // createdClientDTO is the registration response. It is a distinct type from
@@ -62,6 +65,7 @@ func mapClient(client adminclient.Client) clientDTO {
 		GrantTypes:   nonNilStrings(client.GrantTypes),
 		Scopes:       nonNilStrings(client.Scopes),
 		IsActive:     client.IsActive,
+		OwnerUserID:  client.OwnerUserID,
 		CreatedAt:    client.CreatedAt,
 		UpdatedAt:    client.UpdatedAt,
 	}
@@ -93,6 +97,10 @@ func mapServiceError(err error) error {
 	case adminclient.KindNotFound:
 		status = http.StatusNotFound
 		message = errcode.Messages[errcode.CodeClientNotFound]
+	case adminclient.KindOwnerNotFound:
+		// 404 naming the user, not the client: the client is fine, owner_user_id is not.
+		status = http.StatusNotFound
+		message = serviceErr.Message
 	case adminclient.KindConflict:
 		status = http.StatusConflict
 		// This surface names the exact duplicate, unlike the canonical 40900.

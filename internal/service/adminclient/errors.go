@@ -18,7 +18,10 @@ type Kind string
 const (
 	KindInvalidInput Kind = "invalid_input"
 	KindNotFound     Kind = "not_found"
-	KindConflict     Kind = "conflict"
+	// KindOwnerNotFound is a named owner that does not exist: 404 like a missing
+	// client, but with the user code so the operator looks at the right field.
+	KindOwnerNotFound Kind = "owner_not_found"
+	KindConflict      Kind = "conflict"
 	// KindStateConflict is an update whose target registration changed between the
 	// read the guards were evaluated against and the write. HTTP 409: the request is
 	// well formed, the row simply is not the one that was decided on, and the caller
@@ -67,9 +70,12 @@ func (e *Error) Is(target error) bool {
 
 // Sentinels for each business outcome.
 var (
-	ErrInvalidInput = &Error{Kind: KindInvalidInput, Code: errcode.CodeBadRequest}
-	ErrNotFound     = &Error{Kind: KindNotFound, Code: errcode.CodeClientNotFound}
-	ErrConflict     = &Error{Kind: KindConflict, Code: errcode.CodeConflict}
+	ErrInvalidInput  = &Error{Kind: KindInvalidInput, Code: errcode.CodeBadRequest}
+	ErrNotFound      = &Error{Kind: KindNotFound, Code: errcode.CodeClientNotFound}
+	ErrOwnerNotFound = &Error{
+		Kind: KindOwnerNotFound, Code: errcode.CodeUserNotFound, Message: "用户不存在",
+	}
+	ErrConflict = &Error{Kind: KindConflict, Code: errcode.CodeConflict}
 	// ErrConcurrentUpdate reports a registration that moved between the read the
 	// guards used and the write. It reuses CodeConflict rather than taking a code of
 	// its own: 409 is already what a client handles as "retry after re-reading", and

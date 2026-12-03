@@ -37,6 +37,10 @@ type fakeClients struct {
 	deleteErr          error
 	deleteInput        adminclient.DeleteClientInput
 	deleteCalls        int
+
+	ownedListOwner int64
+	ownedGetID     int64
+	ownedGetOwner  int64
 }
 
 func (f *fakeClients) RotateClientSecret(
@@ -51,6 +55,23 @@ func (f *fakeClients) RotateClientSecret(
 		return &adminclient.RotateClientSecretResult{ClientSecret: "rotated-secret"}, nil
 	}
 	return f.rotateSecretResult, nil
+}
+
+// ListOwnedClients and GetOwnedClient record the owner the handler resolved from
+// the principal; the owner-surface tests assert on it.
+func (f *fakeClients) ListOwnedClients(_ context.Context, owner int64) ([]adminclient.Client, error) {
+	f.ownedListOwner = owner
+	return f.listResult, f.listErr
+}
+
+func (f *fakeClients) GetOwnedClient(_ context.Context, id, owner int64) (*adminclient.Client, error) {
+	f.ownedGetID, f.ownedGetOwner = id, owner
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	client := sampleClient()
+	client.ID = id
+	return &client, nil
 }
 
 func (f *fakeClients) ListClients(_ context.Context) ([]adminclient.Client, error) {
@@ -403,6 +424,9 @@ func TestServiceErrorMapping(t *testing.T) {
 		{"not found", &adminclient.Error{
 			Kind: adminclient.KindNotFound, Code: errcode.CodeClientNotFound,
 		}, http.StatusNotFound, errcode.CodeClientNotFound},
+		// A named owner that does not exist is 404 about the user, with the
+		// service's message, not the client's fixed not-found copy.
+		{"owner not found", adminclient.ErrOwnerNotFound, http.StatusNotFound, errcode.CodeUserNotFound},
 		{"internal", &adminclient.Error{
 			Kind: adminclient.KindInternal, Code: errcode.CodeInternal,
 		}, http.StatusInternalServerError, errcode.CodeInternal},

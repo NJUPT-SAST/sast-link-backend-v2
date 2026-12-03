@@ -21,6 +21,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/health"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/metrics"
 	internalredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/redis"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/adminclient"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/adminhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/alumnihandler"
@@ -149,6 +150,16 @@ func run() error {
 		RequireAdmin:      runtime.Auth.RequireRole(adminhandler.AdminRole),
 		RequireReader:     runtime.Auth.RequireRole(adminhandler.ReaderRoles...),
 		RequireUserWriter: runtime.Auth.RequireRole(adminhandler.UserWriterRoles...),
+	})
+	// The owner surface is the self-service side of the registry: an owner manages
+	// the registrations owner_user_id names. It authenticates through the user gate,
+	// is bounded by the user scopes, and admits exactly the roles that may own a
+	// client — the same set the service enforces on every owner write.
+	adminhandler.RegisterOwnerRoutes(router, runtime.Admin, adminhandler.OwnerGates{
+		RequireAuth:       runtime.Auth.RequireUserAuth(),
+		RequireReadScope:  runtime.Auth.RequireDelegatedScope(sessionhandler.ReadScopes...),
+		RequireWriteScope: runtime.Auth.RequireDelegatedScope(sessionhandler.WriteScopes...),
+		RequireOwner:      runtime.Auth.RequireRole(adminclient.OwnerRoles...),
 	})
 	// The account-request routes mount their own /admin group behind the same gates.
 	// POST /alumni-requests stays outside it: applicants have no account, so the

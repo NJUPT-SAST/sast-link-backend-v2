@@ -16,6 +16,10 @@ import (
 // ClientService is the OAuth client registry use cases this handler exposes.
 type ClientService interface {
 	ListClients(ctx context.Context) ([]adminclient.Client, error)
+	// ListOwnedClients and GetOwnedClient serve the owner surface
+	// (/user/oauth-clients): the same registrations, scoped to one owner.
+	ListOwnedClients(ctx context.Context, owner int64) ([]adminclient.Client, error)
+	GetOwnedClient(ctx context.Context, id, owner int64) (*adminclient.Client, error)
 	CountClients(ctx context.Context) (repository.ClientCountSummary, error)
 	CreateClient(ctx context.Context, input adminclient.CreateClientInput) (*adminclient.CreateClientResult, error)
 	UpdateClient(ctx context.Context, input adminclient.UpdateClientInput) (*adminclient.UpdateClientResult, error)
