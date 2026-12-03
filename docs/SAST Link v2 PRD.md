@@ -463,7 +463,7 @@ Payload: {
 
 能力身份**只由注册表的 `scopes` 决定**：任何 `third_party` 客户端的注册持有 admin scope，其 token 即可到达 `/admin/*`。代码中不存在被硬编码的客户端名单——`scope.ContainsAll` 把可请求 scope 钉死在注册值内，而 `first_party` 无论注册值如何都拿不到 admin scope（§4.10），所以「token 携带 admin scope」本身就证明了「控制台为该注册授予过它」。授予是一次控制台操作（`POST`/`PUT /admin/oauth-clients`），不需要改代码或写迁移。
 
-授予由 `adminclient.checkCapabilityScopeGrant` 在注册与更新两扇门上把守：目标若是 `admin:*` 必须 `third_party`（公开客户端不得持有通往 `/admin` 的 scope）；发起请求的凭证必须是内置控制台客户端（能力客户端不能授予或维护其他能力客户端，否则能力集合会脱离运维批准自行增长）；不得与改写 `redirect_uris` 同请求完成。均基于**合并后的状态**判定而非本次提交的字段，否则「先授 scope、再单独改某个兄弟字段」的拆包写法即可绕过。refresh 允许——`/admin` 的角色门从数据库行读取主体角色，刷新一个 admin-scoped token 不会拓宽谁能用它（能力 family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶，见 §4.10）。
+授予由 `adminclient.checkCapabilityScopeGrant` 在注册与更新两扇门上把守：目标若是 `admin:*` 必须 `third_party`（公开客户端不得持有通往 `/admin` 的 scope）；发起请求的凭证必须是内置控制台客户端（能力客户端不能授予或维护其他能力客户端，否则能力集合会脱离运维批准自行增长）；不得与改写 `redirect_uris` 同请求完成。前两条基于**合并后的状态**判定而非本次提交的字段，否则「先授 scope、再单独改某个兄弟字段」的拆包写法即可绕过；第三条按本次新增的 scope 判定，已有 `user:*` 的行只改回调不算授予。refresh 允许——`/admin` 的角色门从数据库行读取主体角色，刷新一个 admin-scoped token 不会拓宽谁能用它（能力 family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶，见 §4.10）。
 
 `/admin` 面内部再按角色分三层：**lecturer** 只读用户目录（无 phone 视角）；**manager**（部长）拥有成员管理半边——用户读写与概览统计，但**不接触技术信息**（OAuth 客户端注册与密钥、审计日志、校友工单均 403），且在服务层被进一步约束：不可写 admin 角色账号、不可授予 admin 角色（含建号与批量，逐项拒绝），其余一切升降权（升 / 降 lecturer、manager——含把他人升为 manager 的自我复制）均可行；**admin** 不受限。manager 是学生角色账号：状态推导与资料补全跟进（`incomplete_by_role`）都把它当学生对待。
 

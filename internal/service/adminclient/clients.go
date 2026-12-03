@@ -238,12 +238,20 @@ func (s Service) checkCapabilityScopeGrant(grant capabilityScopeGrant) error {
 		return newError(ErrProtectedClient, "capability scope 只能由控制台授予", nil)
 	}
 	// Granting the capability and repointing the callbacks must land in separate
-	// requests, so each audit row names one change. This keys on what the request
-	// grants, not on what the row already holds: rewriting the callbacks of a client
-	// that already carries a user scope grants nothing, and the owner surface relies
-	// on that — an admin-scoped row is refused by checkProtected before it gets here.
-	granted := (scope.ContainsAdmin(grant.scopes) && !scope.ContainsAdmin(grant.storedScopes)) ||
-		(scope.ContainsUser(grant.scopes) && !scope.ContainsUser(grant.storedScopes))
+	// requests, so each audit row names one change. This keys on the scopes the
+	// request adds — a capability scope in the merged set that the stored row lacked —
+	// not on what the row already holds: rewriting the callbacks of a client that
+	// already carries user:* grants nothing, and the owner surface relies on that.
+	// Per scope rather than per family, so a user:read → user:write upgrade, which the
+	// audit row records as a grant, cannot ride along with a callbacks rewrite. An
+	// admin-scoped row is refused by checkProtected before it gets here.
+	granted := false
+	for _, name := range grant.scopes {
+		if !slices.Contains(grant.storedScopes, name) && (scope.IsAdmin(name) || scope.IsUser(name)) {
+			granted = true
+			break
+		}
+	}
 	if grant.redirectURIsChanged && granted {
 		return newError(ErrInvalidInput, "授予 capability scope 与修改 redirect_uris 不可在同一请求中完成", nil)
 	}
@@ -468,8 +476,8 @@ func (s Service) RotateClientSecret(ctx context.Context, input RotateClientSecre
 		}
 		return nil, newError(ErrInvalidInput, "该客户端是公开客户端，没有 client_secret 可轮换", nil)
 	}
-	// Only the console may rotate a capability client's secret, mirroring
-	// checkProtected's console-actor rule for every other sensitive edit.
+	// Only the console may rotate a client's secret; checkProtected's console-actor
+	// rule covers admin-scoped rows only, so this is the wider of the two.
 	if !s.actorIsConsole(input.ActorClientID) {
 		s.auditRotateSecret(ctx, input, &current.ClientID, false, ErrProtectedClient.Code)
 		return nil, newError(ErrProtectedClient, "client_secret 只能由控制台轮换", nil)

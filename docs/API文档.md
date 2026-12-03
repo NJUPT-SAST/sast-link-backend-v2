@@ -1147,7 +1147,7 @@ DELETE /user/oauth-clients/:id
 { "id": 3, "client_secret": "3K7mDzX434GbFm9YAePJ9FXQNjT6MF0U" }
 ```
 
-**错误码**：`40000`（含携带 `scopes` / `owner_user_id`、`redirect_uris` 非法、对无 `client_secret` 的 `first_party` 客户端轮换、对尚未领取密钥的 `third_party` 客户端轮换——先领取）、`40100`、`40300`（角色不足；委派 token 发起写操作；对能力 scope 客户端改 `redirect_uris` / `is_active` / `grant_types`；对尚未领取密钥的 `third_party` 客户端设 `is_active=true`）、`40402`（不存在或不在名下）、`40900`（并发修改：行已被他人改动，刷新后重试）。
+**错误码**：`40000`（含携带 `scopes` / `owner_user_id`、`redirect_uris` 非法、对无 `client_secret` 的 `first_party` 客户端轮换、对尚未领取密钥的 `third_party` 客户端轮换——先领取）、`40100`、`40300`（角色不足；委派 token 发起写操作；对持 `admin:*` 的客户端改 `redirect_uris` / `is_active` / `grant_types`；对尚未领取密钥的 `third_party` 客户端设 `is_active=true`）、`40402`（不存在或不在名下）、`40900`（并发修改：行已被他人改动，刷新后重试）。
 
 ---
 
@@ -2357,7 +2357,7 @@ POST /admin/oauth-clients
   - 目标必须是 `third_party`（`400`）。`first_party` 是公开客户端，token 端点仅凭 PKCE 认证它，从授权码被签出到管理 token 存在之间只剩 `redirect_uri` 精确匹配一道屏障；机密客户端有两道。`/oauth/authorize` 同样拒绝公开客户端的 admin scope，所以这里挡住的是一条永远无法行使的授予
   - `grant_types` 两种取值（`authorization_code`、`refresh_token`）均允许，即使客户端持有 admin scope——`/admin` 的角色门从数据库行读取主体角色，刷新一个 admin-scoped token 不会拓宽谁能用它；携带能力 scope 的 refresh family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME`（默认 `168h`）生命周期封顶，到点需重新授权（§5.4）。`authorization_code` 必须包含。
   - 发起该请求的凭证必须是内置控制台客户端（`403`）。委派 token 不能授予或维护委派——否则委派客户端可互相注册、互相复活，管理能力的集合将脱离运维人员的批准而自行增长
-  - 授予 admin scope 与改写 `redirect_uris` 不可在同一请求内完成（`400`）。这两件事各自都值得单独审计
+  - 授予 admin scope 与改写 `redirect_uris` 不可在同一请求内完成（`400`；仅适用于更新——注册时回调列表就是注册体本身）。这两件事各自都值得单独审计
 - 注意 `/oauth/authorize` 的校验器同样接受 admin scope（它是共享的「scope 集是否合法」判定），因此上述能力规则由本接口把守，而非由授权端点把守。
 - scope 可事后修改（见 §6.8），收窄与授予都会连带撤销该客户端的存量 token。
 
@@ -2406,7 +2406,7 @@ PUT /admin/oauth-clients/:id
 - 六个字段可改，均为可选；未出现的字段保持不变：`client_name`、`redirect_uris`、`grant_types`、`scopes`、`is_active`、`owner_user_id`。
 - `owner_user_id` 改所有者（控制台专属，所有者面 §3.8 不能提交该字段）：目标必须是讲师及以上的在职账号（用户不存在 `404`/`40401`，角色不符或已注销 `400`）；内置客户端不可设所有者（`403`）。只能指定新所有者，不能置空——`null` 视同省略（所有者不变）；「未认领」只来自内置客户端、V025 之前的存量与所有者账号被物理清除（§3.8）。审计 detail 以 `owner_user_id` 记录新值。所有者被降级不触发任何自动动作——所有者面被角色门挡住，客户端照常运行，由管理员决定是否改所有者。
 - `client_id`、`client_secret`、`client_type`、`id` **不可修改**，请求中出现这些字段返回 `400`（strict decoder 拒未知字段，而非静默忽略）——标识符只能由服务端生成，管理员不能把自己的客户端注册成既有标识符。`client_type` 同样不可就地翻转：它决定客户端的凭据模型（有无 `client_secret`）与 scope 授予规则，翻转而不重发 secret 会产生无凭据的第三方客户端；换类型请重新注册一个客户端。
-- `scopes` 中出现 `admin:read` / `admin:write` 即授予委派管理，前置条件与注册接口完全一致（见 §6.7）。判定基于**合并后的状态**而非本次提交的字段：给已持有 admin scope 的客户端单独追加 `refresh_token` 是允许的——`/admin` 角色门从数据库行读取主体角色，刷新不拓宽谁能用它（携带能力 scope 的 refresh family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶，见 §5.4）；但向已持有 `admin:*` 的客户端改写 `redirect_uris`（`403`）无论如何拆包都被拒，在**新授予** admin / user scope 的同一次请求里改写 `redirect_uris`（`400`）也被拒——两件事须分两次请求，各记一条审计；已持有 `user:*` 的客户端改写回调不在此列，那不是授予。
+- `scopes` 中出现 `admin:read` / `admin:write` 即授予委派管理，前置条件与注册接口完全一致（见 §6.7）。判定基于**合并后的状态**而非本次提交的字段：给已持有 admin scope 的客户端单独追加 `refresh_token` 是允许的——`/admin` 角色门从数据库行读取主体角色，刷新不拓宽谁能用它（携带能力 scope 的 refresh family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶，见 §5.4）；但向已持有 `admin:*` 的客户端改写 `redirect_uris`（`403`）无论如何拆包都被拒，在**新增** admin / user scope（按 scope 而非按家族，`user:read → user:write` 的升格也算）的同一次请求里改写 `redirect_uris`（`400`）也被拒——两件事须分两次请求，各记一条审计；已持有 `user:*` 的客户端改写回调不在此列，那不是授予。
 - **已持有 `admin:*` 的客户端受额外保护**（均返回 `403`）：不可改写 `redirect_uris`（管理级授权码被投递到运维人员自选的主机，等于把整个授权交出去）；只能由控制台维护，委派 token 对其任何字段的修改都会被拒。停用它仍然允许，那是委派管理的 kill switch。`user:*` 客户端不受此保护：那些 scope 只作用于授权用户本人的记录。
 - **能力变化会连带撤销 token**，这是与其他字段的关键区别：
   - **收窄 `scopes`**（旧集合中有值不在新集合里）：在同一事务内撤销该客户端全部存量 Access / Refresh Token。access token 携带的是签发时的 scope，若不撤销，注册表已收窄而凭证仍在断言被收回的能力
