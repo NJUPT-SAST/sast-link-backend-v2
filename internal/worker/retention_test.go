@@ -199,7 +199,7 @@ func testRetention(store RetentionStore, now time.Time) Retention {
 		AccessTokenAge:   24 * time.Hour,
 		RefreshTokenAge:  48 * time.Hour,
 		AuditLogAge:      90 * 24 * time.Hour,
-		AlumniRequestAge: 180 * 24 * time.Hour,
+		RequestTicketAge: 180 * 24 * time.Hour,
 		DeletedUserAge:   30 * 24 * time.Hour,
 		Clock:            fixedClock{value: now},
 	}

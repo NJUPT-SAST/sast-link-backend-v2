@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ func TestValidateAPIAuthRejectsBadRetentionSettings(t *testing.T) {
 		{"RETENTION_REFRESH_TOKEN_AGE", "0", "RETENTION_REFRESH_TOKEN_AGE must be positive"},
 		{"RETENTION_AUDIT_LOG_AGE", "24h", "RETENTION_AUDIT_LOG_AGE must be at least"},
 		{"RETENTION_AUDIT_LOG_AGE", "719h", "RETENTION_AUDIT_LOG_AGE must be at least"},
+		{"RETENTION_REQUEST_TICKET_AGE", "0", "RETENTION_REQUEST_TICKET_AGE must be positive"},
+		{"RETENTION_ALUMNI_REQUEST_AGE", "0", "the former name RETENTION_ALUMNI_REQUEST_AGE is still accepted"},
 	} {
 		t.Run(test.key+"="+test.value, func(t *testing.T) {
 			setConfigEnv(t, "user", "pass", "db")
@@ -191,6 +194,76 @@ func TestLoadMissingRequiredFields(t *testing.T) {
 	_, err := Load()
 	if err == nil {
 		t.Fatal("expected error for missing required database config")
+	}
+}
+
+// unsetEnv removes key for the duration of the test. t.Setenv alone cannot express
+// "unset", and an empty value is not the same thing to every parser.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "restore")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+}
+
+// The request-ticket retention window carries a kind-agnostic name; an
+// environment still on its former name must keep its window, and one that sets
+// both must not have them merged.
+func TestRetentionRequestTicketAgeResolution(t *testing.T) {
+	for _, test := range []struct {
+		name, current, legacy     string
+		unsetCurrent, unsetLegacy bool
+		want                      time.Duration
+		wantWarnings              int
+	}{
+		{name: "neither set uses default", unsetCurrent: true, unsetLegacy: true, want: defaultRetentionRequestTicketAge},
+		{name: "legacy only", unsetCurrent: true, legacy: "100h", want: 100 * time.Hour, wantWarnings: 1},
+		{name: "current only", current: "200h", unsetLegacy: true, want: 200 * time.Hour},
+		{name: "both set keeps current", current: "200h", legacy: "100h", want: 200 * time.Hour, wantWarnings: 1},
+		{name: "both set to the same value is silent", current: "200h", legacy: "200h", want: 200 * time.Hour},
+		{name: "current set to the default still wins", current: "4320h", legacy: "100h", want: defaultRetentionRequestTicketAge, wantWarnings: 1},
+		{name: "current explicitly empty defers to legacy", current: "", legacy: "100h", want: 100 * time.Hour, wantWarnings: 1},
+		{name: "current forwarded blank with no legacy uses default", current: "", legacy: "", want: defaultRetentionRequestTicketAge},
+		{name: "legacy forwarded blank is unset", unsetCurrent: true, legacy: "", want: defaultRetentionRequestTicketAge},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setConfigEnv(t, "user", "pass", "db")
+			unsetEnv(t, "RETENTION_REQUEST_TICKET_AGE")
+			unsetEnv(t, "RETENTION_ALUMNI_REQUEST_AGE")
+			t.Setenv("RETENTION_REQUEST_TICKET_AGE", test.current)
+			t.Setenv("RETENTION_ALUMNI_REQUEST_AGE", test.legacy)
+			if test.unsetCurrent {
+				unsetEnv(t, "RETENTION_REQUEST_TICKET_AGE")
+			}
+			if test.unsetLegacy {
+				unsetEnv(t, "RETENTION_ALUMNI_REQUEST_AGE")
+			}
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.RetentionRequestTicketAge != test.want {
+				t.Fatalf("RetentionRequestTicketAge = %s, want %s", cfg.RetentionRequestTicketAge, test.want)
+			}
+			// Deferred until the logger exists; the count is what the emitter reports.
+			if len(cfg.retentionTicketWarnings) != test.wantWarnings {
+				t.Fatalf("retention warnings = %d (%v), want %d", len(cfg.retentionTicketWarnings), cfg.retentionTicketWarnings, test.wantWarnings)
+			}
+		})
+	}
+}
+
+// A legacy value that is not a duration must fail startup naming the variable,
+// not silently fall back to the default.
+func TestRetentionRequestTicketAgeLegacyMustParse(t *testing.T) {
+	setConfigEnv(t, "user", "pass", "db")
+	unsetEnv(t, "RETENTION_REQUEST_TICKET_AGE")
+	t.Setenv("RETENTION_ALUMNI_REQUEST_AGE", "soon")
+
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "RETENTION_ALUMNI_REQUEST_AGE") {
+		t.Fatalf("Load() error = %v, want a parse error naming RETENTION_ALUMNI_REQUEST_AGE", err)
 	}
 }
 

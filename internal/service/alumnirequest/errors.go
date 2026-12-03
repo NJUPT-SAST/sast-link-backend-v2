@@ -126,7 +126,7 @@ var (
 	ErrTargetVanished = &Error{Kind: KindConflict, Code: errcode.CodeConflict}
 	// ErrAlreadyReviewed is a second verdict on a ticket that has one. What a
 	// double-clicked approve button sees.
-	ErrAlreadyReviewed = &Error{Kind: KindStateConflict, Code: errcode.CodeAlumniRequestReviewed}
+	ErrAlreadyReviewed = &Error{Kind: KindStateConflict, Code: errcode.CodeRequestReviewed}
 	// ErrNotReviewed is a notification resend for a ticket with no verdict: there is
 	// no result to notify anyone about.
 	ErrNotReviewed = &Error{Kind: KindStateConflict, Code: errcode.CodeValidationFailed}

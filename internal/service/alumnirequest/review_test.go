@@ -207,8 +207,8 @@ func TestApproveReportsAnAlreadyReviewedTicket(t *testing.T) {
 	if !errors.As(err, &typed) || typed.Kind != KindStateConflict {
 		t.Fatalf("Approve() error = %v, want KindStateConflict", err)
 	}
-	if typed.Code != errcode.CodeAlumniRequestReviewed {
-		t.Fatalf("code = %d, want %d", typed.Code, errcode.CodeAlumniRequestReviewed)
+	if typed.Code != errcode.CodeRequestReviewed {
+		t.Fatalf("code = %d, want %d", typed.Code, errcode.CodeRequestReviewed)
 	}
 }
 
