@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **所有者面对 `user:*` 客户端完全放开**（fix/owner-surface-admin-only-lock，2026-12-03）：`checkProtected` 与 `checkOwnerSurface` 的维护锁改为仅针对 `admin:*`——此前 `user:*` 与 `admin:*` 同属「能力 scope」，持有 `user:*` 的客户端所有者只剩改名/轮换/删除，回调、启停、`grant_types` 全部 `403`。理由：kill-switch 与「回调携带能力码」的论证只对 `admin:*` 成立；user scope 只作用于授权用户本人的记录，且所有者本就能轮换密钥，回调锁在可轮换的密钥面前没有边际防护。连带：`checkCapabilityScopeGrant` 的「授予 scope 与改回调不可同一请求」改为只在本次**新授予** admin/user scope 时触发（原来按合并后集合判定，在已持有 `user:*` 的行上只改回调也会被拒）；`admin:*` 行改回调仍被 `checkProtected` 拒绝，不受影响。前端对应：NJUPT-SAST/sast-link-frontend-v2#202。
 - **`client_type` 的中文表述改为凭证模型**（docs/client-type-wording，2026-12-03）：openapi、API文档、`psql-db-design.md`、PRD 里的「第一方应用 / 第三方应用」统一为「公开客户端（`first_party`）/ 机密客户端（`third_party`）」。类型命名的是客户端能否保管密钥——`first_party` 是公开客户端，token 端点仅凭 PKCE 认证它；`third_party` 持 secret——而不是归属：SAST 自己的服务端应用是机密客户端，外部团队的 SPA 是公开客户端，lecturer 自助注册（#127）之后两种类型对所有者都开放。接入指南原本就是这个口径。前端对应 PR：NJUPT-SAST/sast-link-frontend-v2#202。
 
 - **Go 工具链升至 1.27.4**（chore/go-toolchain-1.27.4 → [PR #128](https://github.com/NJUPT-SAST/sast-link-backend-v2/pull/128)，2026-12-03）：`go.mod`、`Dockerfile` 构建基镜像与 `scripts/gen_pinyin_initials` 子模块从 1.27.3 统一升至 1.27.4，修复标准库可达漏洞 GO-2026-6859（`net/http`，修复版 1.27.4）——`govulncheck` 在 PR 与定时扫描中均因此失败。`go.mod` 仍是工具链单一事实来源，Dockerfile 基镜像同步（toolchain 检查强制断言）。README / CONTRIBUTING / PRD / CLAUDE.md 里的版本要求从 1.26.9 一并更正。`cmd/api/default.pgo` 仍是 1.26 线采集的 profile，待生产流量重采。
