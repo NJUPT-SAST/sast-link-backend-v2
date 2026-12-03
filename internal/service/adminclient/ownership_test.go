@@ -301,10 +301,10 @@ func boolptr(v bool) *bool { return &v }
 // On a client holding a capability scope the owner may only rename: disabling it
 // is an operator's kill switch, and re-enabling or re-granting it would undo an
 // administrative decision. Deleting removes capability and stays open.
-func TestOwnerChangesACapabilityClientByNameOnly(t *testing.T) {
+func TestOwnerChangesAnAdminScopedClientByNameOnly(t *testing.T) {
 	h := newHarness(t)
 	row := ownedRow()
-	row.Scopes = model.StringArray{"openid", "user:read"}
+	row.Scopes = model.StringArray{"openid", "admin:read"}
 	row.UpdatedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	h.clients.findResult = row
 	owner := int64(lecturerUserID)
@@ -331,14 +331,39 @@ func TestOwnerChangesACapabilityClientByNameOnly(t *testing.T) {
 	} {
 		h.clients.findResult = row
 		if _, err := h.service.UpdateClient(context.Background(), input); !errors.Is(err, ErrProtectedClient) {
-			t.Fatalf("capability-client edit: error = %v, want ErrProtectedClient", err)
+			t.Fatalf("admin-scoped edit: error = %v, want ErrProtectedClient", err)
 		}
 	}
 	h.clients.findResult = row
 	if _, err := h.service.DeleteClient(context.Background(), DeleteClientInput{
 		ClientPK: 5, ExpectedOwner: int64ptr(owner), AdminUserID: owner,
 	}); err != nil {
-		t.Fatalf("delete of a capability client by its owner: error = %v", err)
+		t.Fatalf("delete of an admin-scoped client by its owner: error = %v", err)
+	}
+}
+
+// A user:* client is the owner's to maintain like any other registration: those
+// scopes reach only the consenting subject's own record, so the admin-scope
+// lock does not apply to them.
+func TestOwnerMaintainsAUserScopedClient(t *testing.T) {
+	h := newHarness(t)
+	row := ownedRow()
+	row.Scopes = model.StringArray{"openid", "user:read"}
+	row.UpdatedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	owner := int64(lecturerUserID)
+
+	disabled := false
+	uris := []string{"https://elsewhere.example.test/cb"}
+	grants := []string{"authorization_code", "refresh_token"}
+	for name, input := range map[string]UpdateClientInput{
+		"disable":     {ClientPK: 5, ExpectedOwner: int64ptr(owner), IsActive: &disabled, AdminUserID: owner},
+		"callbacks":   {ClientPK: 5, ExpectedOwner: int64ptr(owner), RedirectURIs: &uris, AdminUserID: owner},
+		"grant types": {ClientPK: 5, ExpectedOwner: int64ptr(owner), GrantTypes: &grants, AdminUserID: owner},
+	} {
+		h.clients.findResult = row
+		if _, err := h.service.UpdateClient(context.Background(), input); err != nil {
+			t.Fatalf("%s: error = %v, want the owner's edit accepted", name, err)
+		}
 	}
 }
 

@@ -477,8 +477,14 @@ func TestClientAuditRecordsTheActingClient(t *testing.T) {
 // only inspected the request would be bypassable by splitting a change in two.
 func TestUpdateClientAdminScopeGuards(t *testing.T) {
 	adminScopes := []string{"openid", scope.AdminWrite}
+	userScopes := []string{"openid", scope.UserWrite}
 	otherURIs := []string{"https://ops.test/cb"}
 	openIDOnly := []string{"openid"}
+	userReadClient := func(id int64) *model.OAuthClient {
+		client := activeClient(id)
+		client.Scopes = model.StringArray{"openid", scope.UserRead}
+		return client
+	}
 
 	for _, testCase := range []struct {
 		name     string
@@ -501,6 +507,22 @@ func TestUpdateClientAdminScopeGuards(t *testing.T) {
 			name:     "granting while rewriting redirect_uris is refused",
 			current:  activeClient(5),
 			input:    UpdateClientInput{ClientPK: 5, Scope: &adminScopes, RedirectURIs: &otherURIs, AdminUserID: 99},
+			wantKind: KindInvalidInput,
+		},
+		{
+			// The user scopes are granted under the same separation, and the rule keys on
+			// the scopes the request adds.
+			name:     "granting a user scope while rewriting redirect_uris is refused",
+			current:  activeClient(5),
+			input:    UpdateClientInput{ClientPK: 5, Scope: &userScopes, RedirectURIs: &otherURIs, AdminUserID: 99},
+			wantKind: KindInvalidInput,
+		},
+		{
+			// user:read → user:write is a grant the audit row records as one, so it
+			// takes its own request like any other.
+			name:     "upgrading within the user family while rewriting redirect_uris is refused",
+			current:  userReadClient(5),
+			input:    UpdateClientInput{ClientPK: 5, Scope: &userScopes, RedirectURIs: &otherURIs, AdminUserID: 99},
 			wantKind: KindInvalidInput,
 		},
 		{
@@ -534,6 +556,23 @@ func TestUpdateClientAdminScopeGuards(t *testing.T) {
 				t.Fatalf("update reached the repository %d times, want 0", h.clients.updateCalls)
 			}
 		})
+	}
+}
+
+// A row that already carries a user scope is the console's to repoint like any
+// other: the callbacks lock is for admin-scoped rows, and the grant rule keys on
+// what a request adds, which a callbacks-only rewrite does not.
+func TestConsoleRewritesCallbacksOnAUserScopedClient(t *testing.T) {
+	h := newHarness(t)
+	current := activeClient(5)
+	current.Scopes = model.StringArray{"openid", scope.UserRead}
+	h.clients.findResult = current
+	uris := []string{"https://ops.test/cb"}
+	if _, err := h.service.UpdateClient(context.Background(), UpdateClientInput{ClientPK: 5, RedirectURIs: &uris, AdminUserID: 99}); err != nil {
+		t.Fatalf("callbacks rewrite on a user-scoped row: error = %v", err)
+	}
+	if h.clients.updateRevoked {
+		t.Fatalf("a callbacks-only rewrite revoked tokens")
 	}
 }
 

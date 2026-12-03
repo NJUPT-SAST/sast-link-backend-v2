@@ -1920,10 +1920,10 @@ paths:
       summary: 更新我的应用
       deprecated: false
       description: >-
-        所有者的部分更新：client_name、redirect_uris（仅不含能力 scope 的客户端）、grant_types、is_active。
+        所有者的部分更新：client_name、redirect_uris（不含 admin:* 的客户端）、grant_types、is_active。
         请求体没有 scopes 与 owner_user_id 字段，携带即 400——scope 授予与所有者变更是控制台动作。
         停用会在同一事务内撤销该客户端全部 token。要求控制台会话：持 user:write 的委派 token 只能查询，写返回 403。
-        持能力 scope（admin:* / user:*）的客户端所有者只能改名，其余字段 403；对尚未领取密钥的 third_party 客户端设 is_active=true 返回 403。
+        持 admin:* 的客户端所有者只能改名，其余字段 403（user:* 不在此列，那些 scope 只作用于授权用户本人的记录）；对尚未领取密钥的 third_party 客户端设 is_active=true 返回 403。
       operationId: userUpdateOwnedOAuthClient
       tags:
         - Owned OAuth Clients
@@ -1963,7 +1963,7 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
-          description: 角色不足、委派 token 发起写操作、或对能力 scope 客户端改 redirect_uris / is_active / grant_types（40300）
+          description: 角色不足、委派 token 发起写操作、或对持 admin:* 的客户端改 redirect_uris / is_active / grant_types（40300）
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3411,7 +3411,7 @@ paths:
         `scopes` 含能力 scope（`admin:*` 或 `user:*`）即授予相应能力，须同时满足：
         目标为 `third_party`（admin:* 仅机密客户端可持有，否则 400）、且本次请求由
         内置控制台客户端发起（否则 403 —— 委派 token 不能授予委派，否则委派集合会
-        脱离运维批准自行增长）。授予与改写 `redirect_uris` 不可同请求完成（400）。
+        脱离运维批准自行增长）。授予与改写 `redirect_uris` 不可同请求完成（400；仅适用于更新——注册时回调列表就是注册体本身，不存在"改写"）。
         refresh_token 对能力 scope 一律允许——`/admin` 的角色门从数据库行读取主体
         角色，刷新一个 admin-scoped token 不会拓宽谁能用它；携带能力 scope 的 refresh
         family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME`（默认 168h）生命周期封顶，
@@ -3519,11 +3519,12 @@ paths:
       description: |
         需 admin 角色。委派调用需 `admin:write` scope。
 
-        `scopes` 的能力授予条件与注册接口一致，且判定基于**合并后的状态**。
+        `scopes` 的能力授予条件与注册接口一致；类型与发起方按**合并后的状态**判定，
+        与改写 `redirect_uris` 的互斥按本次新增的 scope 判定。
         admin scope 允许 `refresh_token`（携带能力 scope 的 refresh family 受
-        `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶）；已持有能力 scope
+        `JWT_REFRESH_CAPABILITY_MAX_LIFETIME` 生命周期封顶）；已持有 admin:*
         的客户端不可改写 `redirect_uris`，且只能由控制台维护（均 403）；停用仍
-        允许，那是委派管理的 kill switch。
+        允许，那是委派管理的 kill switch。user:* 客户端不受此保护。
 
         能力变化会连带撤销该客户端存量 token：收窄 `scopes` 或新授予能力 scope
         都在同一事务内撤销其全部 Access / Refresh Token；扩大 `scopes` 不撤销。
@@ -3627,7 +3628,7 @@ paths:
             也无法登录回来恢复；改写它的 `redirect_uris` 会把它的授权码投递到他处；
             修改它的 `scopes` 会令下次启动拒绝引导。三者一律拒绝，改名允许。
 
-            已持有能力 scope 的客户端：改写 `redirect_uris`（能力级授权码会被投递到
+            已持有 admin:* 的客户端：改写 `redirect_uris`（管理级授权码会被投递到
             自选主机）、由委派 token 发起的任何修改（委派不能维护委派）。停用仍允许，
             那是委派管理的 kill switch。admin:* 仅可授予 `third_party` 客户端，给
             公开客户端授 admin scope 亦返回本状态。

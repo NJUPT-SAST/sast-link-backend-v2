@@ -197,6 +197,10 @@ type capabilityScopeGrant struct {
 	// scopes is post-merge: for an update, the submitted value when present and
 	// the stored one otherwise.
 	scopes []string
+	// storedScopes is the row's scope set before the request; nil on a create or an
+	// approval, where nothing is stored yet. Together with scopes it tells a grant
+	// from a row that already carried the scope.
+	storedScopes []string
 	// clientType is the stored type on update; client_type can only come from the
 	// row, since UpdateClientInput does not carry it.
 	clientType    model.ClientType
@@ -234,8 +238,21 @@ func (s Service) checkCapabilityScopeGrant(grant capabilityScopeGrant) error {
 		return newError(ErrProtectedClient, "capability scope 只能由控制台授予", nil)
 	}
 	// Granting the capability and repointing the callbacks must land in separate
-	// requests, so each audit row names one change.
-	if grant.redirectURIsChanged {
+	// requests, so each audit row names one change. This keys on the scopes the
+	// request adds — a capability scope in the merged set that the stored row lacked —
+	// not on what the row already holds: rewriting the callbacks of a client that
+	// already carries user:* grants nothing, and the owner surface relies on that.
+	// Per scope rather than per family, so a user:read → user:write upgrade, which the
+	// audit row records as a grant, cannot ride along with a callbacks rewrite. An
+	// admin-scoped row is refused by checkProtected before it gets here.
+	granted := false
+	for _, name := range grant.scopes {
+		if !slices.Contains(grant.storedScopes, name) && (scope.IsAdmin(name) || scope.IsUser(name)) {
+			granted = true
+			break
+		}
+	}
+	if grant.redirectURIsChanged && granted {
 		return newError(ErrInvalidInput, "授予 capability scope 与修改 redirect_uris 不可在同一请求中完成", nil)
 	}
 	return nil
@@ -248,12 +265,12 @@ func (s Service) checkCapabilityScopeGrant(grant capabilityScopeGrant) error {
 //
 // Two callers share this path. The console may change every field including
 // scopes and the owner. The owner surface (ExpectedOwner set) is confined to
-// what an owner may decide alone — name, callbacks (for a client without a
-// capability scope, per checkProtected), grant types, active state — because a
-// scope grant and an ownership change are console decisions; its target is
-// resolved through the owner-scoped lookup, so a registration someone else owns
-// is reported missing, and checkOwnerSurface bounds it further on a console
-// session and on capability clients.
+// what an owner may decide alone — name, callbacks (for a client without an admin
+// scope, per checkProtected), grant types, active state — because a scope grant
+// and an ownership change are console decisions; its target is resolved through
+// the owner-scoped lookup, so a registration someone else owns is reported
+// missing, and checkOwnerSurface bounds it further on a console session and on
+// admin-scoped clients.
 func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*UpdateClientResult, error) {
 	if s.Clients == nil {
 		return nil, newError(ErrInternal, "客户端仓储未配置", nil)
@@ -309,6 +326,7 @@ func (s Service) UpdateClient(ctx context.Context, input UpdateClientInput) (*Up
 	}
 	if grantErr := s.checkCapabilityScopeGrant(capabilityScopeGrant{
 		scopes:              nextScopes,
+		storedScopes:        []string(current.Scopes),
 		clientType:          current.ClientType,
 		actorClientID:       input.ActorClientID,
 		redirectURIsChanged: input.RedirectURIs != nil,
@@ -458,8 +476,8 @@ func (s Service) RotateClientSecret(ctx context.Context, input RotateClientSecre
 		}
 		return nil, newError(ErrInvalidInput, "该客户端是公开客户端，没有 client_secret 可轮换", nil)
 	}
-	// Only the console may rotate a capability client's secret, mirroring
-	// checkProtected's console-actor rule for every other sensitive edit.
+	// Only the console may rotate a client's secret; checkProtected's console-actor
+	// rule covers admin-scoped rows only, so this is the wider of the two.
 	if !s.actorIsConsole(input.ActorClientID) {
 		s.auditRotateSecret(ctx, input, &current.ClientID, false, ErrProtectedClient.Code)
 		return nil, newError(ErrProtectedClient, "client_secret 只能由控制台轮换", nil)
@@ -618,10 +636,11 @@ func (s Service) updateFields(input UpdateClientInput) (map[string]any, error) {
 //     acting for the owner could otherwise repoint the callbacks of the owner's
 //     client, which steers other users' authorization codes — beyond the
 //     "own record only" reach the user scopes promise.
-//   - On a client holding a capability scope the owner may only rename. Disabling
+//   - On a client holding an admin scope the owner may only rename. Disabling
 //     it is an operator's kill switch, and the owner re-enabling it (or changing
 //     its grants) would undo an administrative decision; deleting it removes
-//     capability and stays allowed.
+//     the capability and stays allowed. A user:* client is maintained like any
+//     other: those scopes reach only the consenting subject's own record.
 func (s Service) checkOwnerSurface(current *model.OAuthClient, input UpdateClientInput) error {
 	if input.ExpectedOwner == nil {
 		return nil
@@ -629,12 +648,12 @@ func (s Service) checkOwnerSurface(current *model.OAuthClient, input UpdateClien
 	if !s.actorIsConsole(input.ActorClientID) {
 		return newError(ErrProtectedClient, "所有者操作需通过控制台会话完成", nil)
 	}
-	if !scope.ContainsAdmin([]string(current.Scopes)) && !scope.ContainsUser([]string(current.Scopes)) {
+	if !scope.ContainsAdmin([]string(current.Scopes)) {
 		return nil
 	}
 	// checkProtected has already refused a redirect_uris rewrite on this row.
 	if input.IsActive != nil || input.GrantTypes != nil {
-		return newError(ErrProtectedClient, "持有能力 scope 的客户端只能由控制台维护，所有者仅可改名", nil)
+		return newError(ErrProtectedClient, "持有 admin:* 的客户端只能由控制台维护，所有者仅可改名", nil)
 	}
 	return nil
 }

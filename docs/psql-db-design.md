@@ -483,7 +483,7 @@ CREATE TABLE oauth_clients (
 
 若接入方需要让用户自助读/改资料（SAST People 即此例），客户端再加 `user:read` / `user:write`（**无客户端类型约束**，任何客户端可持有，允许 refresh，见 PRD §4.13 用户自助面）即可访问 `/user/*` 读/改当前用户完整资料——无需经 `/admin/*`，`/userinfo` 的 OIDC 视图也不再是唯一选项。
 
-管理能力（`admin:*`）必须由 `third_party` 机密客户端持有，因为 `first_party` 是公开客户端、token 端点仅凭 PKCE 认证它。scope 本身对两类客户端一律受 `ContainsAll` 约束。控制台授予 admin scope 受三道守卫约束（必须 `third_party`、只能由内置控制台客户端发起、不得与改写 `redirect_uris` 同请求），且判定基于合并后状态以防拆包绕过；admin scope 允许 `refresh_token`——`/admin` 的角色门从数据库行读取主体角色，刷新不会拓宽谁能用它。收窄 scope 或新授予能力 scope 都会连带撤销该客户端存量 token。`client_secret` 只以 `sha256-v1$...` 哈希入库，明文仅在注册响应与 secret 轮换响应中出现一次。
+管理能力（`admin:*`）必须由 `third_party` 机密客户端持有，因为 `first_party` 是公开客户端、token 端点仅凭 PKCE 认证它。scope 本身对两类客户端一律受 `ContainsAll` 约束。控制台授予 admin scope 受三道守卫约束（必须 `third_party`、只能由内置控制台客户端发起、不得与改写 `redirect_uris` 同请求——前两条按合并后状态判定以防拆包绕过，第三条按本次新增的 scope 判定）；admin scope 允许 `refresh_token`——`/admin` 的角色门从数据库行读取主体角色，刷新不会拓宽谁能用它。收窄 scope 或新授予能力 scope 都会连带撤销该客户端存量 token。`client_secret` 只以 `sha256-v1$...` 哈希入库，明文仅在注册响应与 secret 轮换响应中出现一次。
 
 V003 是幂等的：重复 apply 为 no-op，带漂移检测（既有行属性不符则 `RAISE EXCEPTION` 中止而非覆盖），并把自己创建的行记入 ownership 表，使 `down` 只删自己建的且未被任何授权码/token 引用过的行。它的 `client_secret` 为 NULL，因此不受上述凭证轮换问题影响。
 

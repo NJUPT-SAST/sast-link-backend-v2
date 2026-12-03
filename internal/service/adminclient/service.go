@@ -100,7 +100,7 @@ func (s Service) validateOwner(ctx context.Context, userID int64) error {
 }
 
 // checkProtected refuses an update that would break the built-in client or weaken a
-// client holding a capability scope. It keys on the stored row, never the submitted
+// client holding an admin scope. It keys on the stored row, never the submitted
 // fields, so a change cannot be split across two requests to bypass it.
 func (s Service) checkProtected(current *model.OAuthClient, input UpdateClientInput) error {
 	if current == nil {
@@ -134,22 +134,24 @@ func (s Service) checkProtected(current *model.OAuthClient, input UpdateClientIn
 		}
 		return nil
 	}
-	// A capability client is whichever registration carries an admin or user scope,
-	// so the guard is a predicate over the stored scopes rather than a match against
-	// a known client_id.
-	if !scope.ContainsAdmin([]string(current.Scopes)) && !scope.ContainsUser([]string(current.Scopes)) {
+	// An admin-scoped client is whichever registration carries an admin scope, so
+	// the guard is a predicate over the stored scopes rather than a match against a
+	// known client_id. user:* does not count: those scopes act only as the consenting
+	// subject's own record, and the owner already holds the secret, so a callbacks
+	// lock beside a rotatable secret guards nothing.
+	if !scope.ContainsAdmin([]string(current.Scopes)) {
 		return nil
 	}
 	if input.RedirectURIs != nil {
-		// Its authorization codes carry capability scopes, so rewriting the callbacks
+		// Its authorization codes carry an admin scope, so rewriting the callbacks
 		// points an authorization code at a host of the operator's choosing.
-		return newError(ErrProtectedClient, "持有能力 scope 的客户端 redirect_uris 不可通过本接口修改", nil)
+		return newError(ErrProtectedClient, "持有 admin:* 的客户端 redirect_uris 不可通过本接口修改", nil)
 	}
-	// Only the console may administer a capability client, or one scoped client could
-	// re-enable another an operator disabled. Disabling one remains console-permitted:
-	// there is no lockout risk.
+	// Only the console may administer an admin-scoped client, or one scoped client
+	// could re-enable another an operator disabled. Disabling one remains
+	// console-permitted: there is no lockout risk.
 	if !s.actorIsConsole(input.ActorClientID) {
-		return newError(ErrProtectedClient, "持有能力 scope 的客户端只能由控制台维护", nil)
+		return newError(ErrProtectedClient, "持有 admin:* 的客户端只能由控制台维护", nil)
 	}
 	return nil
 }
