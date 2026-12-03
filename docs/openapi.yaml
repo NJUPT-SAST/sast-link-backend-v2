@@ -3181,10 +3181,10 @@ paths:
                     - profile
                 owner_user_id:
                   type: integer
-                  nullable: true
                   description: |
                     客户端所有者，必须是讲师及以上的在职账号：用户不存在 404/40401，角色不符或已注销 400。
                     省略时默认为当前操作的管理员。内置客户端不可设置所有者（403）。
+                    不接受 null——null 视同省略。
         required: true
       responses:
         "201":
@@ -3297,10 +3297,11 @@ paths:
                   description: 是否启用
                 owner_user_id:
                   type: integer
-                  nullable: true
                   description: |
                     改所有者（控制台专属；所有者面 /user/oauth-clients/{id} 的请求体没有该字段）。
                     目标必须是讲师及以上的在职账号：用户不存在 404/40401，角色不符或已注销 400；内置客户端不可设所有者（403）。
+                    只能指定新所有者，不能置空：null 视同省略，所有者不变。「未认领」只来自内置客户端、
+                    V025 之前的存量与所有者账号被物理清除，控制台不产生它。
         required: true
       responses:
         "200":
