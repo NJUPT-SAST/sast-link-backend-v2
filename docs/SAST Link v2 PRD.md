@@ -91,7 +91,7 @@ SAST Link 同时作为 OAuth 2.1 授权服务器和 OIDC Provider：
 
 | 层面 | 标准 | 说明 |
 | ------ | ------ | ------ |
-| 授权框架 | OAuth 2.1 | PKCE-S256 强制（即使第三方应用），state 参数强制 |
+| 授权框架 | OAuth 2.1 | PKCE-S256 强制（即使机密客户端），state 参数强制 |
 | 身份层 | OpenID Connect | 当 scope 含 `openid` 时返回 ID Token（EdDSA JWT） |
 | 客户端认证 | `none`（公开客户端）/ `client_secret_post`（机密客户端） | PKCE 与客户端认证是叠加的两层，不是二选一：PKCE 对所有客户端强制（见上一行），`client_secret` 在其之上再证明客户端身份。判断走哪条路径的唯一依据是 `client_secret` 是否存在。当前 `first_party` 注册不生成 secret（公开客户端），`third_party` 注册时获取 client_secret（SHA-256 存储，理由见 §4.10） |
 | 端点 | authorize / token / revoke / userinfo / jwks / discovery | 详见 4.10 / 4.11 |
@@ -323,7 +323,7 @@ Body: { "password": "current_password" }
 | `/oauth/authorize/consent` | GET | 同意页元数据，Bearer 认证。peek 暂存（不消费）返回已验证 `client_name` / `scopes` / `expires_in`——同意页展示值取自本端点而非可伪造的 consent URL 参数 |
 | `/oauth/grants` | GET | 授权应用列表，Bearer 认证。SAST Link 自有端点，标准信封；读长效的 `oauth_grants`（V009），每客户端一行（联合主键保证），不随授权码过期或定时清理消失 |
 | `/oauth/grants/:client_id` | DELETE | 撤销用户对某客户端的授权，Bearer 认证：撤销该 user×client 全部活跃 token（同事务 + 黑名单入队），再在一个事务内删除授权记录与在途授权码，须重新同意 |
-| `/oauth/token` | POST | Token 端点。支持 grant_type: authorization_code / refresh_token。第一方用 PKCE（无 client_secret），第三方用 client_secret_post。scope 含 openid 时额外返回 id_token |
+| `/oauth/token` | POST | Token 端点。支持 grant_type: authorization_code / refresh_token。公开客户端用 PKCE（无 client_secret），机密客户端用 client_secret_post。scope 含 openid 时额外返回 id_token |
 | `/oauth/revoke` | POST | 撤销整条 token family |
 
 #### 两段式授权流程
@@ -348,7 +348,7 @@ POST /oauth/authorize/consent  → Bearer 认证 → GetDel 消费暂存 → 建
 - State 参数强制，回调时必须校验
 - Redirect URI 必须**精确字符串相等**于 `oauth_clients.redirect_uris` 之一。不做前缀匹配：前缀规则允许攻击者追加客户端从未注册的路径并在那里接收授权码
 - `client_type` 只承载两件事：客户端认证方式（`first_party` 不生成 secret，即公开客户端；`third_party` 为机密客户端）与 admin scope 的可授予性。它不表达任何信任级别，代码中也没有据此放宽的检查
-- **scope 一律受注册值约束**：任何客户端（含 `first_party`）请求的 scope 必须落在其注册 `scopes` 列内，超出返回 `invalid_scope`（`scope.ContainsAll`）。第一方曾被豁免此检查，已移除：该豁免使 `scopes` 列对第一方形同记录，且是追溯性的——新增任何 scope 都会被所有现存第一方注册立即获得，不产生任何授予动作或审计行
+- **scope 一律受注册值约束**：任何客户端（含 `first_party`）请求的 scope 必须落在其注册 `scopes` 列内，超出返回 `invalid_scope`（`scope.ContainsAll`）。公开客户端曾被豁免此检查，已移除：该豁免使 `scopes` 列对公开客户端形同记录，且是追溯性的——新增任何 scope 都会被所有现存的公开客户端注册立即获得，不产生任何授予动作或审计行
 - `admin:read` / `admin:write`（管理能力，见 §4.12）与 `user:read` / `user:write`（用户自助，见 §4.13）统称**能力 scope**，在上述约束之上按家族再加类型约束：`admin:*` **仅 `third_party`（机密客户端）可持有**，`first_party` 请求任一 admin scope 返回 `invalid_scope`，即使其注册值中含有——理由是凭证能力：`first_party` 是公开客户端，token 端点仅凭 PKCE 认证它（`authenticateClient`），从授权码被签出到管理 token 存在之间只有 `redirect_uri` 精确匹配一道屏障，而机密客户端有两道独立屏障。`user:*` **无客户端类型约束**，任何客户端皆可持有——`/user/*` 每个端点都只操作 token 主体本人的记录（读/改资料、绑/解绑身份、改密码、登出设备），持有 user scope 的应用永远不会成为「查任意人」凭据，主体由 token 钉死，与签发客户端无关。该判定在四处一致成立：authorize 首段、consent 复检、授权码兑换复检，以及控制台授予侧（`checkCapabilityScopeGrant`）。四个能力 scope 均不产生任何 OIDC claim（`scope.ClaimScopes` 过滤全部非 OIDC scope），仅用于 `/user/*` 与 `/admin/*` 的 scope 门禁。
 - 四个能力 scope **均允许 refresh_token**：`/admin` 的角色门从数据库行读取 token 主体的角色（`RequireRole`）——刷新一个 admin-scoped token 只延长「该主体本就有资格使用」的使用，不会拓宽谁能用它。普通用户即使拿到 admin-scoped token，角色门照样拒绝；admin 角色用户持同一客户端的 token 才能让 admin scope 生效。能力由角色区分，而非客户端数量。**但能力 family 的 refresh 受生命周期封顶**（`JWT_REFRESH_CAPABILITY_MAX_LIFETIME`，默认 168h，0 关闭）：从 family 首次授权起算、到点即撤销并须重新授权，堵住「滑动 30 天窗口无限续期」的委托洞；普通 OIDC family 与内部会话 family 不封顶。
 - 内置控制台持有完整管理权的方式与其他能力客户端不同：它靠 `RequireAdminAuth` 无条件放行、`RequireDelegatedScope` 豁免，以及一整套针对该注册的加固（`redirect_uris` / `scopes` 不可通过 API 修改、不可停用、启动时校验 scope 集合、`client_id` 由 `INTERNAL_OAUTH_CLIENT_ID` 固定）成立。通过 API 注册的能力客户端（`admin:*` 必为 `third_party`）不享受这些加固，其 admin-scoped token 仍需过 `/admin` 的角色门。
@@ -454,7 +454,7 @@ Payload: {
 | `/admin/users/batch` | GET | admin / manager / lecturer | admin:read | 批量查询：`ids` 逗号分隔（≤100），按请求顺序返回详情（字段同 `/admin/users/:id`），缺失 id 缺席，重复 id 只返回一次 |
 | `/admin/users` | PUT | admin / manager | admin:write | 批量改角色：`ids`（≤500，去重）+ `role`（同单条枚举），逐条独立执行并复用单条全部守卫（自查角色 / 最后一名管理员 / 已注销 / manager 的 admin 边界），响应逐条 `results`（success / reason），审计逐条 `admin_user_update` 且 detail 带 `batch: true` |
 | `/admin/oauth-clients` | GET | admin | admin:read | 客户端列表 |
-| `/admin/oauth-clients` | POST | admin | admin:write | 注册新客户端（第三方返回 client_secret，第一方不返回） |
+| `/admin/oauth-clients` | POST | admin | admin:write | 注册新客户端（机密客户端返回 client_secret，公开客户端不返回） |
 | `/admin/oauth-clients/:id` | PUT | admin | admin:write | 更新客户端（名称/回调地址/授权模式/scope/启用状态；`client_id`/`client_secret`/`id`/`client_type` 不可改）。收窄 scope 或新授予能力 scope 会撤销该客户端存量 token，扩大 scope 不会（见 §4.12） |
 | `/admin/audit-logs` | GET | admin | admin:read | 分页查询，支持按 user_id / action / resource / success / actor_client_id / 时间范围 筛选；响应含 best-effort 的 `user_name` 显示名 |
 | `/admin/stats` | GET | admin / manager | admin:read | 概览统计：账户聚合（total / by_role / by_state / by_department / no_department / incomplete_by_role / incomplete_by_state）；manager 仅用户聚合，客户端数与最近审计仅 admin 可见 |
@@ -469,7 +469,7 @@ Payload: {
 
 能力 token 的 `sub` 是用户本人，故权限上限始终是该用户角色——普通成员持 admin scope 被角色门拒绝，admin / manager 角色用户才能让对应角色门放行，降权下一请求即失效。收回是即时的：收窄 scope 或新授予能力 scope 都在同一事务内撤销该客户端存量 token，且 consent 与授权码兑换两处都会对活注册重新校验 scope，因此不留「已签发未兑换」的时间窗口。停用（`is_active = false`）仍是 kill switch，同一操作撤销其全部存活 token。
 
-一个接入方（如 SAST People，注册为 `third_party` 机密客户端）用一个客户端即可承载全部能力：`{openid profile email user:* admin:*}` + refresh。普通用户经它自助读/改自己的资料，admin 角色用户经它查人/改角色/封禁——能力由 `/admin` 的角色门按 token 主体区分，无需拆客户端。第三方应用读当前登录用户只能经 `/userinfo`（§4.11）。
+一个接入方（如 SAST People，注册为 `third_party` 机密客户端）用一个客户端即可承载全部能力：`{openid profile email user:* admin:*}` + refresh。普通用户经它自助读/改自己的资料，admin 角色用户经它查人/改角色/封禁——能力由 `/admin` 的角色门按 token 主体区分，无需拆客户端。接入应用读当前登录用户只能经 `/userinfo`（§4.11）。
 
 ### 4.13 用户自助面（/user/*）
 
@@ -639,7 +639,7 @@ auth-state 缓存可以跳过的依据：缓存失效由撤销事务内写出的
 
 ### 6.1 设备管理
 
-数据结构：Sorted Set + Hash 组合。**device_id 复用 token family_id**（同为 UUID v4）：**一次登录即一台设备**（密码登录、注册、GitHub/Lark 第三方登录统一登记——第三方登录经由 `POST /oauth/exchange-code` 兑换会话，与密码登录共用同一 family 体系、同一 Redis 设备存储，登出/改密/刷新/淘汰全部生效），设备生命周期与会话生命周期天然同步——登出/改密撤销 family 时设备记录随之清除，不存在“设备挂着但会话已死”的不一致。**设备 = 内部会话流的 token family**：OAuth provider 授权码流（`/oauth/authorize` + `/oauth/token`，含第一方客户端）签发的会话属第三方应用授权场景，不参与设备登记与 5 台上限。
+数据结构：Sorted Set + Hash 组合。**device_id 复用 token family_id**（同为 UUID v4）：**一次登录即一台设备**（密码登录、注册、GitHub/Lark 第三方登录统一登记——第三方登录经由 `POST /oauth/exchange-code` 兑换会话，与密码登录共用同一 family 体系、同一 Redis 设备存储，登出/改密/刷新/淘汰全部生效），设备生命周期与会话生命周期天然同步——登出/改密撤销 family 时设备记录随之清除，不存在“设备挂着但会话已死”的不一致。**设备 = 内部会话流的 token family**：OAuth provider 授权码流（`/oauth/authorize` + `/oauth/token`，含内置控制台）签发的会话属接入应用授权场景，不参与设备登记与 5 台上限。
 
 ```
 sastlink:devices:{user_id}    Sorted Set    score=login_timestamp  member=device_id

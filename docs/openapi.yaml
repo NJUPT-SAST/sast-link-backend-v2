@@ -7,7 +7,7 @@ info:
     - Base URL: `https://link.sast.fun/v2`
     - 认证方式: JWT Bearer Token（`Authorization: Bearer <access_token>`）
     - Content-Type: 标准业务接口使用 `application/json`；OAuth Token/Revoke 使用 `application/x-www-form-urlencoded`
-    - OAuth 2.1: 授权端点使用 PKCE-S256，第一方应用无需 client_secret
+    - OAuth 2.1: 授权端点使用 PKCE-S256，公开客户端无需 client_secret
     - OIDC Provider: 基于 OAuth 2.1 的 OpenID Connect 认证层，scope 含 openid 时返回 ID Token
     - 响应格式: 标准业务接口使用标准化响应信封；OAuth/OIDC/健康检查/公开卡片等协议或直出端点见 StandardEnvelope 注释
 
@@ -2423,7 +2423,7 @@ paths:
       deprecated: false
       description: |
         支持 grant_type: `authorization_code` 和 `refresh_token`。
-        第一方应用使用 PKCE 无需 client_secret，第三方应用需提供 client_secret。
+        公开客户端（first_party）仅凭 PKCE、无需 client_secret；机密客户端（third_party）须提供 client_secret。
         此端点不遵循标准响应信封，请求体必须使用 application/x-www-form-urlencoded，成功和错误均使用 RFC 6749 格式。
         scope 包含 `openid` 时，响应额外返回 `id_token`（EdDSA / Ed25519 签名 JWT）。
       operationId: oauthToken
@@ -2443,7 +2443,7 @@ paths:
                   redirect_uri: https://app.example.com/callback
                   client_id: 9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5
                   code_verifier: pkce_verifier_raw_string...
-                summary: 第一方应用 - 授权码模式
+                summary: 公开客户端 - 授权码模式
               auth_code_third_party:
                 value:
                   grant_type: authorization_code
@@ -2452,20 +2452,20 @@ paths:
                   client_id: 9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5
                   client_secret: 3K7mDzX434GbFm9YAePJ9FXQNjT6MF0U
                   code_verifier: pkce_verifier_raw_string...
-                summary: 第三方应用 - 授权码模式
+                summary: 机密客户端 - 授权码模式
               refresh_token_first_party:
                 value:
                   grant_type: refresh_token
                   refresh_token: rt_abc123...
                   client_id: 9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5
-                summary: 第一方应用 - 刷新 Token
+                summary: 公开客户端 - 刷新 Token
               refresh_token_third_party:
                 value:
                   grant_type: refresh_token
                   refresh_token: rt_abc123...
                   client_id: 9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5
                   client_secret: 3K7mDzX434GbFm9YAePJ9FXQNjT6MF0U
-                summary: 第三方应用 - 刷新 Token
+                summary: 机密客户端 - 刷新 Token
         required: true
       responses:
         "200":
@@ -3406,7 +3406,7 @@ paths:
       summary: 注册 OAuth 客户端
       deprecated: false
       description: |
-        需 admin 角色。委派调用需 `admin:write` scope。第一方应用不返回 client_secret。
+        需 admin 角色。委派调用需 `admin:write` scope。公开客户端不返回 client_secret。
 
         `scopes` 含能力 scope（`admin:*` 或 `user:*`）即授予相应能力，须同时满足：
         目标为 `third_party`（admin:* 仅机密客户端可持有，否则 400）、且本次请求由
@@ -3624,7 +3624,7 @@ paths:
 
             内置客户端（`INTERNAL_OAUTH_CLIENT_ID`，默认 `sast-link-web`）：停用它会使
             `findInternalClient` 解析失败，令全站登录/刷新/注册立即中断且管理员自己
-            也无法登录回来恢复；改写它的 `redirect_uris` 会把第一方授权码投递到他处；
+            也无法登录回来恢复；改写它的 `redirect_uris` 会把它的授权码投递到他处；
             修改它的 `scopes` 会令下次启动拒绝引导。三者一律拒绝，改名允许。
 
             已持有能力 scope 的客户端：改写 `redirect_uris`（能力级授权码会被投递到
@@ -4802,7 +4802,7 @@ components:
       enum:
         - first_party
         - third_party
-      description: OAuth 客户端类型 — first_party（SAST 内部应用）/ third_party（外部接入应用）
+      description: OAuth 客户端类型 — first_party（公开客户端：无 client_secret，token 端点仅凭 PKCE 认证）/ third_party（机密客户端：持 client_secret）。类型命名的是凭证模型而非归属：SAST 自己的服务端应用是机密客户端，外部团队的 SPA 是公开客户端。
     College:
       type: string
       enum:
@@ -5238,7 +5238,7 @@ components:
             请勿按 UUID 格式校验。
         client_secret:
           type: string
-          description: 密钥（第三方应用返回，第一方应用不返回）
+          description: 密钥（机密客户端返回，公开客户端不返回）
         client_name:
           type: string
           description: 应用名称
@@ -5357,7 +5357,7 @@ components:
           description: 客户端标识（必填）
         client_secret:
           type: string
-          description: 客户端密钥（第三方应用必填，第一方应用不使用）
+          description: 客户端密钥（机密客户端必填，公开客户端不使用）
         code_verifier:
           type: string
           description: PKCE code verifier 原始值（authorization_code 模式必填）
