@@ -74,3 +74,14 @@ func DeliverBlacklist(ctx context.Context, blacklist TokenBlacklist, entries []m
 		slog.WarnContext(ctx, "deliver auth-state invalidation, outbox worker will retry", "count", len(jtis), "error", err)
 	}
 }
+
+// CoalesceString returns the first non-empty value, or the last one when all are
+// empty.
+func CoalesceString(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return values[len(values)-1]
+}

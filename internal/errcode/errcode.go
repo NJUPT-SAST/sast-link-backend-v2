@@ -58,6 +58,7 @@ const (
 	// ticket queue and its user list are different resources, and a reviewer needs to
 	// know which one the id failed to match.
 	CodeAlumniRequestNotFound = 40403 // 建号申请不存在
+	CodeClientRequestNotFound = 40404 // 应用申请不存在
 
 	CodeConflict               = 40900 // 资源已存在
 	CodeEmailAlreadyRegistered = 40901 // 邮箱已被注册
@@ -149,6 +150,7 @@ var Messages = map[int]string{
 	CodeUserNotFound:          "用户不存在",
 	CodeClientNotFound:        "OAuth 客户端不存在",
 	CodeAlumniRequestNotFound: "建号申请不存在",
+	CodeClientRequestNotFound: "应用申请不存在",
 
 	CodeConflict:               "资源已存在",
 	CodeEmailAlreadyRegistered: "邮箱已被注册",

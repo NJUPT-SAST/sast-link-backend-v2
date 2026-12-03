@@ -8,6 +8,7 @@ package adminclient
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/errcode"
 )
@@ -32,6 +33,8 @@ const (
 	// well formed, the target is simply not the caller's to change.
 	KindProtected Kind = "protected"
 	KindInternal  Kind = "internal"
+	// KindRateLimited is the per-applicant submit cap: 429 with a Retry-After.
+	KindRateLimited Kind = "rate_limited"
 )
 
 // Error is a typed admin-client service error.
@@ -40,6 +43,9 @@ type Error struct {
 	Code    int
 	Message string
 	Err     error
+	// RetryAfter is the limiter's remaining window, set on KindRateLimited so
+	// the HTTP layer can answer 429 with a Retry-After header.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -75,7 +81,34 @@ var (
 	ErrOwnerNotFound = &Error{
 		Kind: KindOwnerNotFound, Code: errcode.CodeUserNotFound, Message: "用户不存在",
 	}
-	ErrConflict = &Error{Kind: KindConflict, Code: errcode.CodeConflict}
+
+	// ErrRequestNotFound is a request that does not exist, or exists but belongs
+	// to someone else on the applicant surface.
+	ErrRequestNotFound = &Error{
+		Kind: KindNotFound, Code: errcode.CodeClientRequestNotFound, Message: "申请不存在",
+	}
+	// ErrRequestReviewed is a verdict or claim against a request that already
+	// carries one. One code for every ticket kind.
+	ErrRequestReviewed = &Error{
+		Kind: KindStateConflict, Code: errcode.CodeRequestReviewed, Message: "该申请已被处理",
+	}
+	// ErrRequesterIneligible is an approval whose applicant may no longer hold a
+	// client; the verdict is left unwritten so the reviewer can reject instead.
+	ErrRequesterIneligible = &Error{
+		Kind: KindStateConflict, Code: errcode.CodeValidationFailed, Message: "申请人已不具备申请资格，请驳回该申请",
+	}
+	// ErrPendingRequestsLimit is the cap on one applicant's open requests.
+	ErrPendingRequestsLimit = &Error{
+		Kind: KindStateConflict, Code: errcode.CodeValidationFailed, Message: "待处理的申请数量已达上限，请等待现有申请处理后再提交",
+	}
+	// ErrSecretAlreadyClaimed guards a second claim; the rotation path is the way
+	// to change a secret after the first one.
+	ErrSecretAlreadyClaimed = &Error{
+		Kind: KindStateConflict, Code: errcode.CodeRequestReviewed, Message: "该客户端的密钥已生成，请在客户端列表中轮换",
+	}
+	// ErrRateLimited is the submit throttle.
+	ErrRateLimited = &Error{Kind: KindRateLimited, Code: errcode.CodeRateLimited, Message: "请求过于频繁"}
+	ErrConflict    = &Error{Kind: KindConflict, Code: errcode.CodeConflict}
 	// ErrConcurrentUpdate reports a registration that moved between the read the
 	// guards used and the write. It reuses CodeConflict rather than taking a code of
 	// its own: 409 is already what a client handles as "retry after re-reading", and

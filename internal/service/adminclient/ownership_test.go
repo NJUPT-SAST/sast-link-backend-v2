@@ -399,3 +399,31 @@ func TestCreateAuditRecordsResolvedOwner(t *testing.T) {
 		t.Fatalf("audit owner_user_id = %v, want %d", detail["owner_user_id"], adminUserID)
 	}
 }
+
+// A third_party client without a hash is one an approval left for its applicant
+// to claim. Activating it would hand the token endpoint a confidential client it
+// reads as public, and rotating it is not the way to a first secret.
+func TestUnclaimedConfidentialClientStaysInactiveAndUnrotatable(t *testing.T) {
+	h := newHarness(t)
+	row := ownedRow()
+	row.ClientSecretHash = nil
+	h.clients.findResult = row
+	enabled := true
+	if _, err := h.service.UpdateClient(context.Background(), UpdateClientInput{
+		ClientPK: 5, IsActive: &enabled, AdminUserID: adminUserID,
+	}); !errors.Is(err, ErrProtectedClient) {
+		t.Fatalf("activate unclaimed: error = %v, want ErrProtectedClient", err)
+	}
+	if _, err := h.service.RotateClientSecret(context.Background(), RotateClientSecretInput{ClientPK: 5, AdminUserID: adminUserID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("rotate unclaimed: error = %v, want ErrInvalidInput", err)
+	}
+	// Disabling it further, or renaming, remains allowed.
+	disabled := false
+	name := "Renamed"
+	h.clients.findResult = row
+	if _, err := h.service.UpdateClient(context.Background(), UpdateClientInput{
+		ClientPK: 5, IsActive: &disabled, ClientName: &name, AdminUserID: adminUserID,
+	}); err != nil {
+		t.Fatalf("rename/disable unclaimed: error = %v", err)
+	}
+}

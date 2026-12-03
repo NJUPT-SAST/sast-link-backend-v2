@@ -13,6 +13,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/adminclient"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/adminhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/alumnihandler"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/clientrequesthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/departmenthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/middleware"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthhandler"
@@ -46,6 +47,14 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		RequireOwner: passthrough,
 	})
 	alumnihandler.RegisterRoutes(router, alumnihandler.Handler{}, alumnihandler.Gates{
+		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
+		RequireAdmin: passthrough,
+	})
+	clientrequesthandler.RegisterUserRoutes(router, clientrequesthandler.Handler{}, clientrequesthandler.UserGates{
+		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
+		RequireApplicant: passthrough,
+	})
+	clientrequesthandler.RegisterAdminRoutes(router, clientrequesthandler.Handler{}, clientrequesthandler.AdminGates{
 		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
 		RequireAdmin: passthrough,
 	})
@@ -115,6 +124,14 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		http.MethodPut + " /user/oauth-clients/:id",
 		http.MethodPost + " /user/oauth-clients/:id/rotate-secret",
 		http.MethodDelete + " /user/oauth-clients/:id",
+		http.MethodPost + " /user/oauth-client-requests",
+		http.MethodGet + " /user/oauth-client-requests",
+		http.MethodGet + " /user/oauth-client-requests/:id",
+		http.MethodPost + " /user/oauth-client-requests/:id/claim",
+		http.MethodGet + " /admin/oauth-client-requests",
+		http.MethodGet + " /admin/oauth-client-requests/:id",
+		http.MethodPost + " /admin/oauth-client-requests/:id/approve",
+		http.MethodPost + " /admin/oauth-client-requests/:id/reject",
 		http.MethodGet + " /admin/users",
 		http.MethodGet + " /admin/users/:id",
 		http.MethodPost + " /admin/users",
@@ -296,6 +313,81 @@ func TestOwnerRoutesAreGatedByAuthScopeAndRole(t *testing.T) {
 			t.Fatalf("%s %s: middleware order = %v, want %v",
 				route.method, route.path, order, want)
 		}
+	}
+}
+
+// The registration-request surfaces are gated like the surfaces they extend:
+// the applicant's like the owner surface (auth, scope, owner roles), the
+// reviewer's like the console (auth, scope, admin).
+func TestClientRequestRoutesAreGatedByAuthScopeAndRole(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	var order []string
+	step := func(name string) gin.HandlerFunc {
+		return func(c *gin.Context) { order = append(order, name); c.Next() }
+	}
+	rejectingStep := func(name string) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			order = append(order, name)
+			c.AbortWithStatus(http.StatusForbidden)
+		}
+	}
+	clientrequesthandler.RegisterUserRoutes(router, clientrequesthandler.Handler{}, clientrequesthandler.UserGates{
+		RequireAuth: step("user-auth"), RequireReadScope: step("read-scope"), RequireWriteScope: step("write-scope"),
+		RequireApplicant: rejectingStep("applicant"),
+	})
+	clientrequesthandler.RegisterAdminRoutes(router, clientrequesthandler.Handler{}, clientrequesthandler.AdminGates{
+		RequireAuth: step("admin-auth"), RequireReadScope: step("read-scope"), RequireWriteScope: step("write-scope"),
+		RequireAdmin: rejectingStep("admin"),
+	})
+	for _, route := range []struct {
+		method, path, authGate, scopeGate, roleGate string
+	}{
+		{http.MethodPost, "/user/oauth-client-requests", "user-auth", "write-scope", "applicant"},
+		{http.MethodGet, "/user/oauth-client-requests", "user-auth", "read-scope", "applicant"},
+		{http.MethodGet, "/user/oauth-client-requests/5", "user-auth", "read-scope", "applicant"},
+		{http.MethodPost, "/user/oauth-client-requests/5/claim", "user-auth", "write-scope", "applicant"},
+		{http.MethodGet, "/admin/oauth-client-requests", "admin-auth", "read-scope", "admin"},
+		{http.MethodGet, "/admin/oauth-client-requests/5", "admin-auth", "read-scope", "admin"},
+		{http.MethodPost, "/admin/oauth-client-requests/5/approve", "admin-auth", "write-scope", "admin"},
+		{http.MethodPost, "/admin/oauth-client-requests/5/reject", "admin-auth", "write-scope", "admin"},
+	} {
+		order = nil
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequestWithContext(context.Background(), route.method, route.path, nil))
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("%s %s: status = %d, want the role gate to reject", route.method, route.path, recorder.Code)
+		}
+		want := []string{route.authGate, route.scopeGate, route.roleGate}
+		if !slices.Equal(order, want) {
+			t.Fatalf("%s %s: middleware order = %v, want %v", route.method, route.path, order, want)
+		}
+	}
+}
+
+func TestRegisterClientRequestRoutesRejectsIncompleteGates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	allow := func(c *gin.Context) { c.Next() }
+	for _, mount := range []func(){
+		func() {
+			clientrequesthandler.RegisterUserRoutes(gin.New(), clientrequesthandler.Handler{}, clientrequesthandler.UserGates{
+				RequireAuth: allow, RequireReadScope: allow, RequireWriteScope: allow,
+			})
+		},
+		func() {
+			clientrequesthandler.RegisterAdminRoutes(gin.New(), clientrequesthandler.Handler{}, clientrequesthandler.AdminGates{
+				RequireAuth: allow, RequireReadScope: allow, RequireWriteScope: allow,
+			})
+		},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("mounted with a nil gate; want a panic at boot")
+				}
+			}()
+			mount()
+		}()
 	}
 }
 

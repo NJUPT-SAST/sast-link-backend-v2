@@ -13,6 +13,7 @@ import (
 	cosadapter "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/cos"
 	alumniredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/redis/alumni"
 	badgeredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/redis/badge"
+	clientrequestredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/redis/clientrequest"
 	oauthredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/redis/oauth"
 	oauthloginredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/redis/oauthlogin"
 	sessionredis "github.com/NJUPT-SAST/sast-link-backend-v2/internal/adapter/redis/session"
@@ -39,6 +40,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/adminhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/alumnihandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/badgehandler"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/clientrequesthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/middleware"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthloginhandler"
@@ -47,14 +49,15 @@ import (
 )
 
 type sessionRuntime struct {
-	Handler    sessionhandler.Handler
-	OAuth      oauthhandler.Handler
-	OAuthLogin oauthloginhandler.Handler
-	Admin      adminhandler.Handler
-	Alumni     alumnihandler.Handler
-	Badge      badgehandler.Handler
-	Auth       middleware.Authenticator
-	Workers    []backgroundWorker
+	Handler        sessionhandler.Handler
+	OAuth          oauthhandler.Handler
+	OAuthLogin     oauthloginhandler.Handler
+	Admin          adminhandler.Handler
+	Alumni         alumnihandler.Handler
+	Badge          badgehandler.Handler
+	ClientRequests clientrequesthandler.Handler
+	Auth           middleware.Authenticator
+	Workers        []backgroundWorker
 }
 
 func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm.DB, rdb *goredis.Client) (*sessionRuntime, error) {
@@ -386,6 +389,19 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 		// The same client the internal API pins its azp gate to; disabling it locks everyone out of login.
 		ProtectedClientID: cfg.InternalOAuthClientID,
 	}
+	// The registration-request flow shares the registry's repository, secret
+	// hasher and audit writer, so a request can ask for exactly what the console
+	// could register and the two never drift.
+	clientRequestService := adminclient.RequestService{
+		Requests: repository.NewOAuthClientRequest(database),
+		Clients:  clients,
+		Audit:    audit,
+		Secrets:  auth.ClientSecretHasher{},
+		Limiter: clientrequestredis.EndpointLimiter{
+			Limiter: internalredis.FixedWindowLimiter{Client: rdb, Keys: keys, Limit: cfg.RateLimitClientRequestRPM, Window: cfg.RateLimitClientRequestWindow},
+		},
+		ProtectedClientID: cfg.InternalOAuthClientID,
+	}
 
 	// oauthStateCookieName is the login-CSRF cookie written at authorize time and
 	// read back at callback; it must differ from the session cookie.
@@ -437,7 +453,8 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 			Users:     adminUserService,
 			AuditLogs: adminUserService,
 		},
-		Alumni: alumnihandler.Handler{Requests: alumniService},
+		Alumni:         alumnihandler.Handler{Requests: alumniService},
+		ClientRequests: clientrequesthandler.Handler{Requests: clientRequestService},
 		Badge: badgehandler.Handler{
 			Service: &badgeService,
 		},

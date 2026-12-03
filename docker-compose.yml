@@ -240,6 +240,8 @@ services:
       ALUMNI_SUPPORT_EMAIL: ${ALUMNI_SUPPORT_EMAIL:-link@sast.fun}
       RATE_LIMIT_ALUMNI_REQUEST_RPM: ${RATE_LIMIT_ALUMNI_REQUEST_RPM:-5}
       RATE_LIMIT_ALUMNI_REQUEST_WINDOW: ${RATE_LIMIT_ALUMNI_REQUEST_WINDOW:-1h}
+      RATE_LIMIT_CLIENT_REQUEST_RPM: ${RATE_LIMIT_CLIENT_REQUEST_RPM:-5}
+      RATE_LIMIT_CLIENT_REQUEST_WINDOW: ${RATE_LIMIT_CLIENT_REQUEST_WINDOW:-1h}
       # Both names forwarded blank when unset: the API applies the default and
       # resolves the two, so an environment still on the former name keeps its window.
       RETENTION_REQUEST_TICKET_AGE: ${RETENTION_REQUEST_TICKET_AGE:-}

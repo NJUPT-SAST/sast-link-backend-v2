@@ -26,6 +26,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/adminhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/alumnihandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/badgehandler"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/clientrequesthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/departmenthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthloginhandler"
@@ -169,6 +170,21 @@ func run() error {
 		RequireReadScope:  runtime.Auth.RequireDelegatedScope(alumnihandler.ReadScopes...),
 		RequireWriteScope: runtime.Auth.RequireDelegatedScope(alumnihandler.WriteScopes...),
 		RequireAdmin:      runtime.Auth.RequireRole(alumnihandler.AdminRole),
+	})
+	// The registration-request flow: the applicant's surface shares the owner
+	// surface's gates (whoever may hold a client may ask for one), and the
+	// reviewer's queue is admin-only like the alumni queue.
+	clientrequesthandler.RegisterUserRoutes(router, runtime.ClientRequests, clientrequesthandler.UserGates{
+		RequireAuth:       runtime.Auth.RequireUserAuth(),
+		RequireReadScope:  runtime.Auth.RequireDelegatedScope(sessionhandler.ReadScopes...),
+		RequireWriteScope: runtime.Auth.RequireDelegatedScope(sessionhandler.WriteScopes...),
+		RequireApplicant:  runtime.Auth.RequireRole(adminclient.OwnerRoles...),
+	})
+	clientrequesthandler.RegisterAdminRoutes(router, runtime.ClientRequests, clientrequesthandler.AdminGates{
+		RequireAuth:       runtime.Auth.RequireAdminAuth(),
+		RequireReadScope:  runtime.Auth.RequireDelegatedScope(adminhandler.ReadScopes...),
+		RequireWriteScope: runtime.Auth.RequireDelegatedScope(adminhandler.WriteScopes...),
+		RequireAdmin:      runtime.Auth.RequireRole(adminhandler.AdminRole),
 	})
 	badgehandler.RegisterRoutes(router, runtime.Badge, badgehandler.Gates{
 		RequireAuth:       runtime.Auth.RequireUserAuth(),

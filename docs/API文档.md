@@ -1147,7 +1147,76 @@ DELETE /user/oauth-clients/:id
 { "id": 3, "client_secret": "3K7mDzX434GbFm9YAePJ9FXQNjT6MF0U" }
 ```
 
-**错误码**：`40000`（含携带 `scopes` / `owner_user_id`、`redirect_uris` 非法、对无 `client_secret` 的 `first_party` 客户端轮换）、`40100`、`40300`（角色不足；委派 token 发起写操作；对能力 scope 客户端改 `redirect_uris` / `is_active` / `grant_types`）、`40402`（不存在或不在名下）、`40900`（并发修改：行已被他人改动，刷新后重试）。
+**错误码**：`40000`（含携带 `scopes` / `owner_user_id`、`redirect_uris` 非法、对无 `client_secret` 的 `first_party` 客户端轮换、对尚未领取密钥的 `third_party` 客户端轮换——先领取）、`40100`、`40300`（角色不足；委派 token 发起写操作；对能力 scope 客户端改 `redirect_uris` / `is_active` / `grant_types`；对尚未领取密钥的 `third_party` 客户端设 `is_active=true`）、`40402`（不存在或不在名下）、`40900`（并发修改：行已被他人改动，刷新后重试）。
+
+---
+
+### 3.9 应用申请（OAuth 客户端注册工单，讲师及以上）
+
+```
+POST   /user/oauth-client-requests
+GET    /user/oauth-client-requests
+GET    /user/oauth-client-requests/:id
+POST   /user/oauth-client-requests/:id/claim
+```
+
+**Headers**: `Authorization: Bearer <access_token>`（需 `lecturer` / `manager` / `admin` 角色），委派调用需 `user:read`（查）或 `user:write`（提交）scope；领取密钥要求控制台会话
+
+**说明**：
+
+- 讲师及以上成员没有控制台权限也能拿到自己的 OAuth 客户端：在此提交注册申请（工单），管理员在控制台「工单中心」审批；**批准即注册**，所有者（§3.8 `owner_user_id`）就是申请人。
+- 申请走与控制台注册同一套校验（`redirect_uris` / `grant_types` / `scopes` 规则见 §6.7），外加一条：**`admin:*` 不能通过申请授予**（`400`），需要 admin scope 的客户端请管理员在控制台直接注册；`user:read` / `user:write` 可以申请，批准即授予，且含 `user:*` 的申请只能由管理员用控制台会话批准。
+- 每人待处理申请 ≤ 5 条，提交限流 5 次/小时（`42900`，带 `Retry-After`）。`description`（≤500 字）是给审批人看的用途说明，仅申请人本人与审批人可见。提交本身允许委派 token 代为发起（填表风险低），其余读写与所有者面一致：**领取密钥要求控制台会话**，持 `user:write` 的委派 token 返回 `403`——明文只出现一次，不能被代领。
+- **third_party 客户端的密钥由申请人自己领取**：批准时客户端先以**未激活、无密钥**状态创建，申请人在此看到 `secret_pending: true` 后调 `POST .../claim`，服务端生成 `client_secret`、激活客户端、记录领取时刻，三者同一事务；明文只在该次响应中出现（`Cache-Control: no-store`），管理员全程不经手。重复领取返回 `422`/`42204`。`first_party` 客户端没有密钥，批准即激活，无需领取。
+- 审批前先按**当时**规则复核申请快照：scope 已不受支持、`redirect_uri` 已不合法等，批准会被拒（`400`），工单保持待处理，由管理员驳回；通过后进入事务，事务内重读申请人的角色与状态，已降级或注销则返回 `422`/`42200`，同样保持待处理。批准后客户端被删除的申请 `secret_pending` 回到 `false`，再领取返回 `42204`。
+- `client_id` 在批准后即可读取，便于申请人先接好授权流程再领取密钥；客户端被删除后 `client_id` 变为 `null`。
+- 审计：`oauth_client_request_submit`（提交）、`oauth_client_request_claim`（领取，不记明文）；审批侧见 §6.14。
+
+**POST /user/oauth-client-requests Request**:
+
+```json
+{
+  "client_name": "活动报名页",
+  "description": "部门活动报名与签到",
+  "client_type": "third_party",
+  "redirect_uris": ["https://events.example.com/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "scopes": ["openid", "profile", "user:read"]
+}
+```
+
+**Response** `201`（亦为 GET 列表项 / 详情的形状）:
+
+```json
+{
+  "id": 12,
+  "requester_user_id": 34,
+  "client_name": "活动报名页",
+  "description": "部门活动报名与签到",
+  "client_type": "third_party",
+  "redirect_uris": ["https://events.example.com/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "scopes": ["openid", "profile", "user:read"],
+  "status": "pending",
+  "reject_reason": "",
+  "client_id": null,
+  "secret_pending": false,
+  "reviewed_at": null,
+  "created_at": "2026-12-03T12:00:00Z",
+  "updated_at": "2026-12-03T12:00:00Z"
+}
+```
+
+- `status ∈ pending | approved | rejected`；`client_id` 批准后为注册出的客户端标识；`secret_pending` 仅在「已批准 + third_party + 未领取」为 `true`。
+- 请求体不接受 `owner_user_id`、`client_id`、`status`（strict decoder → `400`）。
+
+**POST /user/oauth-client-requests/:id/claim Response** `200`:
+
+```json
+{ "client_id": "9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5", "client_secret": "3K7mDzX434GbFm9YAePJ9FXQNjT6MF0U" }
+```
+
+**错误码**：`40000`（校验失败、含 `admin:*`、携带未知字段）、`40100`、`40300`（角色不足；委派 token 领取密钥）、`40404`（申请不存在或不是自己的）、`42200`（待处理申请数已达上限）、`42204`（重复领取 / 该申请没有可领取的密钥）、`42900`（提交过于频繁，带 `Retry-After`）。
 
 ---
 
@@ -2784,6 +2853,42 @@ POST /admin/alumni-requests/:id/resend-notification
 `notified_at` 已非空时**也允许重发**：管理员提出补发说明他掌握系统不知道的信息（通常是校友根本没收到）。工单仍为 `pending` 时返回 `42200`——没有结果可通知。**静默驳回的工单拒绝补发**（同样 `42200`，文案「该申请已静默驳回，不发送结果通知」）——沉默是审核人的决定，补发端点不能悄悄把它撤掉。
 
 **错误码**：`40100`、`40300`、`40403`、`42200`（申请尚未处理 / 已静默驳回）、`50000`。
+
+---
+
+### 6.14 应用申请审批（OAuth 客户端注册工单）
+
+```
+GET  /admin/oauth-client-requests?status=&page=&page_size=
+GET  /admin/oauth-client-requests/:id
+POST /admin/oauth-client-requests/:id/approve
+POST /admin/oauth-client-requests/:id/reject
+```
+
+**Headers**: `Authorization: Bearer <access_token>`（需 admin 角色），委派调用需 `admin:read` / `admin:write` scope
+
+**说明**：
+
+- 队列即工单中心里的「应用申请」页签（校友建号申请是另一种工单，§6.13）。列表项与 §3.9 的形状相同，另有 `requester_user_id`；申请人姓名 / 角色 / 部门请用 `GET /admin/users/batch?ids=` 解析，不复述。分页 `page` / `page_size` 默认 1 / 20，`page_size` 上限 100。
+- **批准**：先按当时规则复核快照（不合法 → `400`，工单保持待处理），再进入事务：锁工单行 → 共享锁重读申请人角色与状态（已降级或注销 → `422`/`42200`，保持待处理）→ 注册客户端（`owner_user_id` = 申请人）→ 写审批结果。third_party 客户端创建为未激活、无密钥，等申请人领取（§3.9）；first_party 直接激活。批准响应是工单（`201`），**不含 `client_secret`**。
+- 双击批准：第二个请求等锁后读到已处理，返回 `422`/`42204`，不会重复注册。
+- 含 `user:*` 的申请只能由控制台会话批准（委派 admin token 返回 `403`）——与「能力 scope 只能由控制台授予」同一条规则。
+- 驳回 `reason` 必填（≤500 字），是申请人唯一能看到的说明。
+- 审计：`admin_oauth_client_request_approve` / `admin_oauth_client_request_reject`（`resource = oauth_client_request`，detail 含 `requester_user_id`、`scopes`、驳回 `reason`），批准另写一条 `admin_oauth_client_create`（detail `via: "request"`、`request_id`、`owner_user_id`）。
+
+**Response** `200`（列表）:
+
+```json
+{ "requests": [ { "...同 §3.9 的形状..." : "" } ], "total": 3, "page": 1, "page_size": 20 }
+```
+
+**POST .../reject Request**:
+
+```json
+{ "reject_reason": "回调地址需使用 https" }
+```
+
+**错误码**：`40000`（`status` 取值非法、驳回缺 `reason`、快照复核失败）、`40100`、`40300`、`40404`（申请不存在）、`42200`（申请人已不具备资格）、`42204`（申请已被处理）。
 
 ---
 

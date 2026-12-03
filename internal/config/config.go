@@ -345,6 +345,11 @@ type Config struct {
 	// applicant submits once.
 	RateLimitAlumniRequestRPM    int           `env:"RATE_LIMIT_ALUMNI_REQUEST_RPM" envDefault:"5"`
 	RateLimitAlumniRequestWindow time.Duration `env:"RATE_LIMIT_ALUMNI_REQUEST_WINDOW" envDefault:"1h"`
+	// RateLimitClientRequestRPM and its window bound OAuth client registration
+	// requests per applicant. Fail-open like every rate limit: the pending-request
+	// cap and the owner role gate still bound the queue when Redis is down.
+	RateLimitClientRequestRPM    int           `env:"RATE_LIMIT_CLIENT_REQUEST_RPM" envDefault:"5"`
+	RateLimitClientRequestWindow time.Duration `env:"RATE_LIMIT_CLIENT_REQUEST_WINDOW" envDefault:"1h"`
 
 	// SMTPHost has no default: a "localhost" fallback would let a deployment
 	// that forgot SMTP_HOST start cleanly and only fail when a user registers.
@@ -825,6 +830,10 @@ func (c *Config) validateAlumniIntake() error {
 		return fmt.Errorf("RATE_LIMIT_ALUMNI_REQUEST_RPM must be positive")
 	case c.RateLimitAlumniRequestWindow < time.Second:
 		return fmt.Errorf("RATE_LIMIT_ALUMNI_REQUEST_WINDOW must be at least 1s")
+	case c.RateLimitClientRequestRPM <= 0:
+		return fmt.Errorf("RATE_LIMIT_CLIENT_REQUEST_RPM must be positive")
+	case c.RateLimitClientRequestWindow < time.Second:
+		return fmt.Errorf("RATE_LIMIT_CLIENT_REQUEST_WINDOW must be at least 1s")
 	// An approve notification is the applicant's only instruction to set a
 	// password; a blank reset URL would let the email out with no usable link.
 	// No default exists (the page is environment-specific), so missing and blank

@@ -42,6 +42,10 @@ type RetentionStore interface {
 	DeleteExpiredAccessTokens(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	DeleteRevokedRefreshTokens(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	DeleteExpiredAuditLogs(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+	// DeleteExpiredOAuthClientRequests sweeps the registration-request tickets on
+	// the same terms as DeleteExpiredAlumniRequests: reviewed before cutoff,
+	// pending never.
+	DeleteExpiredOAuthClientRequests(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	// DeleteExpiredAlumniRequests removes tickets reviewed before cutoff. Only
 	// approved and rejected ones: a pending ticket is never swept, however old,
 	// because the handling target is a statement in the UI rather than a rule the
@@ -173,6 +177,7 @@ func (w *Retention) sweep(ctx context.Context) {
 		{"oauth_refresh_tokens", w.RefreshTokenAge, w.Store.DeleteRevokedRefreshTokens},
 		{"audit_logs", w.AuditLogAge, w.Store.DeleteExpiredAuditLogs},
 		{"alumni_requests", w.RequestTicketAge, w.Store.DeleteExpiredAlumniRequests},
+		{"oauth_client_requests", w.RequestTicketAge, w.Store.DeleteExpiredOAuthClientRequests},
 	} {
 		if ctx.Err() != nil {
 			return

@@ -153,6 +153,10 @@ func (s *fakeRetentionStore) DeleteExpiredAlumniRequests(_ context.Context, cuto
 	return s.del("alumni_requests", cutoff, batchSize)
 }
 
+func (s *fakeRetentionStore) DeleteExpiredOAuthClientRequests(_ context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	return s.del("oauth_client_requests", cutoff, batchSize)
+}
+
 func (s *fakeRetentionStore) PurgeDeletedUsers(_ context.Context, before, _ time.Time, _ int) ([]repository.PurgedUser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -219,6 +223,8 @@ func TestRetentionSweepUsesPerTableCutoffs(t *testing.T) {
 		"oauth_refresh_tokens": now.Add(-48 * time.Hour),
 		"audit_logs":           now.Add(-90 * 24 * time.Hour),
 		"alumni_requests":      now.Add(-180 * 24 * time.Hour),
+		// Both request-ticket tables share the one window.
+		"oauth_client_requests": now.Add(-180 * 24 * time.Hour),
 	}
 	calls := store.snapshot()
 	if len(calls) != len(want) {
