@@ -19,7 +19,7 @@
 - **Base URL**: `https://link.sast.fun/v2`
 - **认证方式**: JWT Bearer Token（`Authorization: Bearer <access_token>`）
 - **Content-Type**: 标准业务接口使用 `application/json`；OAuth Token/Revoke 使用 `application/x-www-form-urlencoded`
-- **OAuth 2.1**: 授权端点使用 PKCE-S256，第一方应用无需 client_secret
+- **OAuth 2.1**: 授权端点使用 PKCE-S256，公开客户端无需 client_secret
 - **OIDC**: 基于 OAuth 2.1 的 OpenID Connect Provider，scope 含 `openid` 时返回 ID Token
 - **响应格式**: 标准业务接口使用标准化响应信封；OAuth/OIDC/健康检查等协议或直出端点见下方例外列表
 
@@ -1645,9 +1645,9 @@ GET /oauth/authorize/consent?request_id=ar_3f2a1b...
 POST /oauth/token
 ```
 
-支持 `authorization_code` 和 `refresh_token` 两种 grant_type。第一方应用使用 PKCE 无需 `client_secret`，第三方应用需提供 `client_secret`。scope 包含 `openid` 时响应额外返回 `id_token`（EdDSA / Ed25519 签名 JWT）。此端点不遵循标准响应信封，请求体使用 `application/x-www-form-urlencoded`，成功和错误均使用 RFC 6749 格式。
+支持 `authorization_code` 和 `refresh_token` 两种 grant_type。公开客户端（first_party）仅凭 PKCE、无需 `client_secret`；机密客户端（third_party）须提供 `client_secret`。scope 包含 `openid` 时响应额外返回 `id_token`（EdDSA / Ed25519 签名 JWT）。此端点不遵循标准响应信封，请求体使用 `application/x-www-form-urlencoded`，成功和错误均使用 RFC 6749 格式。
 
-**Request**（第一方应用 / PKCE，`application/x-www-form-urlencoded`）:
+**Request**（公开客户端 / PKCE，`application/x-www-form-urlencoded`）:
 
 ```http
 POST /oauth/token
@@ -1656,7 +1656,7 @@ Content-Type: application/x-www-form-urlencoded
 grant_type=authorization_code&code=auth_code_abc123...&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&client_id=9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5&code_verifier=pkce_verifier_raw_string...
 ```
 
-**Request**（第三方应用 / client_secret，`application/x-www-form-urlencoded`）:
+**Request**（机密客户端 / client_secret，`application/x-www-form-urlencoded`）:
 
 ```http
 POST /oauth/token
@@ -1682,7 +1682,7 @@ grant_type=authorization_code&code=auth_code_abc123...&redirect_uri=https%3A%2F%
 
 **Access Token 的适用范围**：此处签发的 `access_token` 用于 `/userinfo` 及其他以本服务为 resource server 的 OAuth 受保护资源。token 的 `azp` claim 记录签发对象：内部会话端点（`/auth/logout` 等）只接受内置 first-party 客户端签发的 token，第三方 token 会得到 `403`（业务码 `40300`）。这不是限流或临时限制，而是权限边界：第三方获得用户授权意味着可以读取被授权的 claims，不意味着可以代替用户修改账号。要访问 `/user/*` 自助面需 `user:*` scope（任何客户端可申请，只操作本人记录，见 §5.1、§6.7）；要访问 `/admin/*` 管理面需 `admin:*`（仅 `third_party` 可持有，且用户须为管理员，见 §6.7）。
 
-**Refresh Token 模式**（第一方应用，`application/x-www-form-urlencoded`）:
+**Refresh Token 模式**（公开客户端，`application/x-www-form-urlencoded`）:
 
 ```http
 POST /oauth/token
@@ -1691,7 +1691,7 @@ Content-Type: application/x-www-form-urlencoded
 grant_type=refresh_token&refresh_token=rt_abc123...&client_id=9f3a1c7d2e5b40a8c6d1f4b7a2e9c3d5
 ```
 
-**Refresh Token 模式**（第三方应用，`application/x-www-form-urlencoded`）:
+**Refresh Token 模式**（机密客户端，`application/x-www-form-urlencoded`）:
 
 ```http
 POST /oauth/token
@@ -1887,9 +1887,9 @@ DELETE /oauth/grants/:client_id
 
 委派 token 的 `sub` 仍是那位管理员本人，权限上限始终是该用户的角色——普通成员持 admin scope 被角色门拒绝，admin 角色用户才能让 admin scope 生效，降权下一请求即失效。admin scope 允许 `refresh_token`：`/admin` 的角色门从数据库行读取主体角色，刷新一个 admin-scoped token 不会拓宽谁能用它；但携带能力 scope 的 refresh family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME`（默认 `168h`）**生命周期封顶**，从首次授权起算、到点即撤销并需重新授权（§5.4）。停用方式是把该客户端置为 `is_active = false`，同一操作会撤销它的全部存活 token。
 
-**一个接入方用一个客户端即可**：一个 `third_party` 机密客户端可同时持有 `admin:*`（管理）与 `user:*`（自助），refresh 允许（受同一生命周期封顶约束）。普通用户经它自助读/改自己的资料，admin 角色用户经它查人/改角色/封禁——能力由 `/admin` 的角色门按 token 主体区分，无需拆客户端。第三方应用读当前登录用户只能经 `/userinfo`（§8.3）。
+**一个接入方用一个客户端即可**：一个 `third_party` 机密客户端可同时持有 `admin:*`（管理）与 `user:*`（自助），refresh 允许（受同一生命周期封顶约束）。普通用户经它自助读/改自己的资料，admin 角色用户经它查人/改角色/封禁——能力由 `/admin` 的角色门按 token 主体区分，无需拆客户端。接入应用读当前登录用户只能经 `/userinfo`（§8.3）。
 
-**`/user/*` 自助面**：token 必须携带 `user:read` / `user:write` 才能访问，`user` scope 对任何客户端类型开放（§5.1、§6.7）——`/user/*` 每个端点都只操作 token 主体本人的记录，所以应用持有 `user:*` 只是代表用户本人自助，不是查他人。被授予对应 user scope 的客户端（经控制台 `POST` / `PUT /admin/oauth-clients`），其 token 即可访问相应 `/user/*` 端点——读端点接受 `user:read` 或 `user:write`，写端点要求 `user:write`，内置控制台 token 豁免 scope 门。没有 user scope 的 token 一律 `403 40300`。要读当前登录用户的 OIDC 视图，用 `GET /userinfo`（见 §8.3）——它是全服务唯一不要求能力 scope 就服务第三方 token 的端点。字段对应关系：`login_email` → `email`，`nickname` → `preferred_username`（无昵称时回落为真名），`avatar` → `picture`，用户 ID 为字符串形式的 `sub`，角色为 `role`（`profile` scope，取自签发时的数据库行）。`/userinfo` **不返回** `state`、`student_id`、`college`、`major`、`phone_number`、`qq_number`；需要这些字段的第一方应用直接读 `/user/profile`（返回全部报名字段），第三方则需 admin token 走 `GET /admin/users/:id`。
+**`/user/*` 自助面**：token 必须携带 `user:read` / `user:write` 才能访问，`user` scope 对任何客户端类型开放（§5.1、§6.7）——`/user/*` 每个端点都只操作 token 主体本人的记录，所以应用持有 `user:*` 只是代表用户本人自助，不是查他人。被授予对应 user scope 的客户端（经控制台 `POST` / `PUT /admin/oauth-clients`），其 token 即可访问相应 `/user/*` 端点——读端点接受 `user:read` 或 `user:write`，写端点要求 `user:write`，内置控制台 token 豁免 scope 门。没有 user scope 的 token 一律 `403 40300`。要读当前登录用户的 OIDC 视图，用 `GET /userinfo`（见 §8.3）——它是全服务唯一不要求能力 scope 就服务第三方 token 的端点。字段对应关系：`login_email` → `email`，`nickname` → `preferred_username`（无昵称时回落为真名），`avatar` → `picture`，用户 ID 为字符串形式的 `sub`，角色为 `role`（`profile` scope，取自签发时的数据库行）。`/userinfo` **不返回** `state`、`student_id`、`college`、`major`、`phone_number`、`qq_number`；需要这些字段时，内置控制台直接读 `/user/profile`（返回全部报名字段），接入应用则需 admin token 走 `GET /admin/users/:id`。
 
 客户端可以共用同一组 `redirect_uris`：`redirect_uri` 只需存在于**该 client 自己**的注册列表中，不要求全局唯一，因此一个应用用一个回调端点承载两条腿即可，按 `state` 区分。
 
@@ -2354,7 +2354,7 @@ POST /admin/oauth-clients
 - `grant_types` 只允许 `authorization_code` 与 `refresh_token`，且必须包含 `authorization_code`。
 - `scopes` 必须包含 `openid`，且仅含受支持的值，与 `/oauth/authorize` 使用同一套校验。
 - **`scopes` 可包含 `admin:read` / `admin:write`，即「委派管理」**：持有 admin scope 的注册，其 token 可代授权管理员访问 `/admin/*`。委派身份**只由注册表的 scopes 决定**，不存在被硬编码的客户端名单——因此接入一个新的运维工具是一次控制台操作，不需要改代码或写迁移。授予须同时满足以下四条，任一不满足即拒：
-  - 目标必须是 `third_party`（`400`）。`first_party` 是公开客户端，token 端点仅凭 PKCE 认证它，从授权码被签出到管理 token 存在之间只剩 `redirect_uri` 精确匹配一道屏障；机密客户端有两道。`/oauth/authorize` 同样拒绝第一方的 admin scope，所以这里挡住的是一条永远无法行使的授予
+  - 目标必须是 `third_party`（`400`）。`first_party` 是公开客户端，token 端点仅凭 PKCE 认证它，从授权码被签出到管理 token 存在之间只剩 `redirect_uri` 精确匹配一道屏障；机密客户端有两道。`/oauth/authorize` 同样拒绝公开客户端的 admin scope，所以这里挡住的是一条永远无法行使的授予
   - `grant_types` 两种取值（`authorization_code`、`refresh_token`）均允许，即使客户端持有 admin scope——`/admin` 的角色门从数据库行读取主体角色，刷新一个 admin-scoped token 不会拓宽谁能用它；携带能力 scope 的 refresh family 受 `JWT_REFRESH_CAPABILITY_MAX_LIFETIME`（默认 `168h`）生命周期封顶，到点需重新授权（§5.4）。`authorization_code` 必须包含。
   - 发起该请求的凭证必须是内置控制台客户端（`403`）。委派 token 不能授予或维护委派——否则委派客户端可互相注册、互相复活，管理能力的集合将脱离运维人员的批准而自行增长
   - 授予 admin scope 与改写 `redirect_uris` 不可在同一请求内完成（`400`）。这两件事各自都值得单独审计
@@ -2418,7 +2418,7 @@ PUT /admin/oauth-clients/:id
 - 停用是安全动作，语义是「立即断开」：已签发的 Access Token 立刻失效（失效 auth-state 缓存 + DB 撤销），Refresh Token 无法再续期，该客户端也无法再发起新的授权请求。
 - 重复对已停用的客户端提交 `is_active: false` 不会重复撤销。
 - `:id` 为客户端主键（列表接口返回的 `id`，非 `client_id`）。非数字或非正整数返回 `404`。
-- **内置客户端受保护**：`INTERNAL_OAUTH_CLIENT_ID`（默认 `sast-link-web`）不可停用，不可改写 `redirect_uris`，也不可修改 `scopes` 与 `grant_types`，四者均返回 `403`；改名允许。修改它的 `scopes` 是一次延迟自毁：服务启动时会断言该客户端的 scope 为规范值，进程当下照常运行，下次重启却直接拒绝引导，只能直连数据库恢复；若是收窄，还会立刻触发上述撤销逻辑，一次性切断全体用户的内部会话。修改它的 `grant_types` 同样是自毁：V003 种子值为 `authorization_code` + `refresh_token`，控制台自身的 OAuth 会话经该客户端的 refresh grant 续期（token 端点对 refresh 活查 `grant_types`），收窄会立即切断续期；且 V003 的 drift 检测把该行钉死在种子值上，改动会中止下一次 `migrate up`。内部会话流程通过 `is_active = TRUE` 解析该客户端，停用它会立刻中断全站登录、刷新与注册，并撤销所有内部会话 token——包括执行该操作的管理员自己的，此后无人能登录回来把开关拨正，只能直连数据库恢复。改写它的 `redirect_uris` 则会把第一方授权码投递到他处。
+- **内置客户端受保护**：`INTERNAL_OAUTH_CLIENT_ID`（默认 `sast-link-web`）不可停用，不可改写 `redirect_uris`，也不可修改 `scopes` 与 `grant_types`，四者均返回 `403`；改名允许。修改它的 `scopes` 是一次延迟自毁：服务启动时会断言该客户端的 scope 为规范值，进程当下照常运行，下次重启却直接拒绝引导，只能直连数据库恢复；若是收窄，还会立刻触发上述撤销逻辑，一次性切断全体用户的内部会话。修改它的 `grant_types` 同样是自毁：V003 种子值为 `authorization_code` + `refresh_token`，控制台自身的 OAuth 会话经该客户端的 refresh grant 续期（token 端点对 refresh 活查 `grant_types`），收窄会立即切断续期；且 V003 的 drift 检测把该行钉死在种子值上，改动会中止下一次 `migrate up`。内部会话流程通过 `is_active = TRUE` 解析该客户端，停用它会立刻中断全站登录、刷新与注册，并撤销所有内部会话 token——包括执行该操作的管理员自己的，此后无人能登录回来把开关拨正，只能直连数据库恢复。改写它的 `redirect_uris` 则会把它签发的授权码投递到他处。
 - 被拒的更新同样写入审计日志；客户端不存在（`404`）也会留下审计记录，避免有人靠遍历主键探测哪些 id 存在而不留痕迹。
 
 ---

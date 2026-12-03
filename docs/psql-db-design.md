@@ -434,7 +434,7 @@ CREATE INDEX idx_audit_logs_action_created ON audit_logs(action, created_at DESC
 CREATE TABLE oauth_clients (
     id              BIGSERIAL        PRIMARY KEY,
     client_id       VARCHAR(255)     NOT NULL UNIQUE,
-    client_secret   VARCHAR(255),    -- NULLable：第一方应用存 NULL
+    client_secret   VARCHAR(255),    -- NULLable：公开客户端存 NULL
     client_name     VARCHAR(255)     NOT NULL,
     client_type     client_enum      NOT NULL,
     redirect_uris   TEXT[]           NOT NULL,
@@ -461,7 +461,7 @@ CREATE TABLE oauth_clients (
 |`client_id`|公开客户端标识符（随机字符串）|
 |`client_secret`|密钥 hash（SHA-256，`sha256-v1$` 版本前缀；非 argon2id/bcrypt，理由见 PRD §4.10）。NULL 表示公开客户端，当前即 `first_party`|
 |`client_name`|应用名称|
-|`client_type`|第一方应用 / 第三方应用|
+|`client_type`|公开客户端（`first_party`：无 secret，token 端点仅凭 PKCE 认证）/ 机密客户端（`third_party`：持 secret）。命名的是凭证模型而非归属|
 |`redirect_uris`|允许的重定向 URI 列表|
 |`grant_types`|authorization_code / refresh_token|
 |`scopes`|授权范围|
