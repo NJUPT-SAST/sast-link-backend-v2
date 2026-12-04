@@ -79,3 +79,20 @@ func TestTicketCreatedRendersInChinaTime(t *testing.T) {
 		t.Fatalf("submitted at %s, want 2026-12-04 14:05", got)
 	}
 }
+
+// A fact block is prose with the light theme's ink inline; without the class
+// whose dark override repaints it, dark-mode mail clients render it black on
+// the dark card. The class must also stay clear of the code box's mobile
+// sizing, which would set prose at the code's 26px.
+func TestFactBlocksCarryTheDarkOverrideClass(t *testing.T) {
+	html, err := renderTicketCreatedHTML(ticketData())
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(html, `class="factbox"`) || !strings.Contains(html, ".factbox{background:rgba(255,255,255,0.06)!important") {
+		t.Fatal("the fact block lacks the class or its dark override")
+	}
+	if strings.Contains(html, ".factbox{padding:16px 20px!important;font-size") {
+		t.Fatal("the fact block inherits the code box's mobile type size")
+	}
+}
