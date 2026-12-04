@@ -209,31 +209,39 @@ func (s RequestService) ResendRequestNotification(ctx context.Context, input Rev
 	}
 	current, err := s.Requests.Get(ctx, input.RequestID)
 	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, repository.ErrInvalidArgument) {
-		s.auditResend(ctx, input, nil, false, ErrRequestNotFound.Code)
+		s.auditResend(ctx, input, nil, false, ErrRequestNotFound.Code, false)
 		return nil, newError(ErrRequestNotFound, ErrRequestNotFound.Message, nil)
 	}
 	if err != nil {
-		s.auditResend(ctx, input, nil, false, ErrInternal.Code)
+		s.auditResend(ctx, input, nil, false, ErrInternal.Code, false)
 		return nil, newError(ErrInternal, "查询申请失败", err)
 	}
 	if current.Status == model.OAuthClientRequestStatusPending {
-		s.auditResend(ctx, input, current, false, ErrRequestNotReviewed.Code)
+		s.auditResend(ctx, input, current, false, ErrRequestNotReviewed.Code, false)
 		return nil, newError(ErrRequestNotReviewed, ErrRequestNotReviewed.Message, nil)
 	}
 	var clientID *string
 	if current.CreatedClientPK != nil {
-		// The client's public identifier lives on the registration; the listing
-		// path already resolves it.
-		resolved, err := s.toRequests(ctx, []model.OAuthClientRequest{*current})
-		if err != nil {
-			s.auditResend(ctx, input, current, false, ErrInternal.Code)
-			return nil, err
+		if s.Clients == nil {
+			s.auditResend(ctx, input, current, false, ErrInternal.Code, false)
+			return nil, newError(ErrInternal, "客户端仓储未配置", nil)
 		}
-		clientID = resolved[0].ClientID
+		// The client's public identifier lives on the registration; one lookup by
+		// key, with a deleted client reading as "nothing to name".
+		client, err := s.Clients.FindByID(ctx, *current.CreatedClientPK)
+		switch {
+		case err == nil && client != nil:
+			id := client.ClientID
+			clientID = &id
+		case errors.Is(err, repository.ErrNotFound):
+		default:
+			s.auditResend(ctx, input, current, false, ErrInternal.Code, false)
+			return nil, newError(ErrInternal, "查询 OAuth 客户端失败", err)
+		}
 	}
 	job, ready := s.resultJob(ctx, current, clientID)
 	enqueued := ready && s.enqueueResult(job)
-	s.auditResend(ctx, input, current, true, 0)
+	s.auditResend(ctx, input, current, true, 0, enqueued)
 	return &ReviewResult{NotifyEnqueued: enqueued}, nil
 }
 
@@ -254,6 +262,12 @@ func (s RequestService) resultJob(ctx context.Context, stored *model.OAuthClient
 	}
 	if job.Approved && clientID != nil {
 		job.ClientID = *clientID
+	}
+	if job.Approved && job.ClientID == "" {
+		// The approved client has since been deleted: an approval with no client
+		// to name is not a verdict the applicant can act on, and the mailer would
+		// refuse it after counting an attempt.
+		return job, false
 	}
 	if s.Users == nil {
 		return job, false

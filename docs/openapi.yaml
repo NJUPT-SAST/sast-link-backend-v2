@@ -1961,7 +1961,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/AlumniNotifyResult"
+                        $ref: "#/components/schemas/NotifyResult"
           headers: {}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -4429,7 +4429,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/AlumniNotifyResult"
+                        $ref: "#/components/schemas/NotifyResult"
           headers: {}
         "400":
           description: reject_reason 缺失或超长（40000）
@@ -4501,7 +4501,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/AlumniNotifyResult"
+                        $ref: "#/components/schemas/NotifyResult"
           headers: {}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -4896,7 +4896,7 @@ components:
         updated_at:
           type: string
           format: date-time
-    AlumniNotifyResult:
+    NotifyResult:
       type: object
       properties:
         notify_enqueued:

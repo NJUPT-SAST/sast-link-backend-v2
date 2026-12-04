@@ -137,8 +137,11 @@ func (s RequestService) auditApprovedClient(ctx context.Context, input ReviewReq
 
 // auditResend records a verdict-email resend: the request it concerns and
 // whether the email made it into the queue.
-func (s RequestService) auditResend(ctx context.Context, input ReviewRequestInput, request *model.OAuthClientRequest, success bool, errCode int) {
-	detail := map[string]any{}
+// The outcome is part of the row: a resend that found no queue slot or no
+// reachable applicant is a success as a request and a failure as a delivery, and
+// the audit is where the two are told apart later.
+func (s RequestService) auditResend(ctx context.Context, input ReviewRequestInput, request *model.OAuthClientRequest, success bool, errCode int, enqueued bool) {
+	detail := map[string]any{"notify_enqueued": enqueued}
 	if request != nil {
 		detail["requester_user_id"] = request.RequesterID
 		detail["client_name"] = request.ClientName
