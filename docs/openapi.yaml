@@ -4536,7 +4536,7 @@ components:
       properties:
         ticket_created:
           type: boolean
-          description: 是否订阅新工单邮件通知（V028 行存在即开启，关闭即删行）
+          description: 是否订阅新工单邮件通知（V027 行存在即开启，关闭即删行）
         email:
           type: string
           description: 通知接收邮箱；未订阅时为空字符串

@@ -1232,9 +1232,9 @@ PUT /user/notification-settings
 **说明**：
 
 - 管理员可订阅「新工单落库」邮件提醒：校友建号申请（§6.13）与应用注册申请（§6.14）提交落库后，后台 worker 把工单摘要投递给所有已订阅的管理员。工单队列本身 admin-only，所以偏好也只对 `admin` 开放，其他角色 `403`/`40300`。
-- 偏好存于 V028 表 `user_notification_settings`，**行的存在即开关**：`ticket_created=false` 直接删除偏好行（`email` 被忽略），再开启时重新写入，不会残留过期邮箱。
+- 偏好存于 V027 表 `user_notification_settings`，**行的存在即开关**：`ticket_created=false` 直接删除偏好行（`email` 被忽略），再开启时重新写入，不会残留过期邮箱。
 - 接收邮箱只能是本账号已证明能收信的地址——登录邮箱或已绑定的 `other_mail` 身份，`GET` 的 `eligible_emails` 逐条列出，因此无需再走一遍邮箱验证。比较前做大小写与首尾空白折叠，存储按 `eligible_emails` 里的写法保存。
-- 发送时才解析收件人（`JOIN "user"`，仅取 `role = 'admin' AND state <> 'is_deleted'`）：已降级或已注销的账号即使残留偏好行也收不到。
+- 发送时才解析收件人（`JOIN "user"`，仅取 `role = 'admin' AND state <> 'is_deleted'`）：已降级或已注销的账号即使残留偏好行也收不到；行内邮箱还必须是账号此刻仍拥有的地址（登录邮箱或仍绑定的 `other_mail`），解绑了订阅时所用的邮箱就收不到，直到换一个。
 - 提醒邮件只含工单 kind（校友建号 / 应用申请）、申请人姓名、学号或客户端名、提交时间（北京时间）与工单队列链接（`TICKET_QUEUE_URL`），不含其他联系方式。
 - 提醒是**尽力而为**：非阻塞入队，无投递状态、无重发、无手动补发——工单本身已在队列里，控制台下次打开就能看到，申请人不会等这封邮件。
 - 审计：`update_notification_settings`（`resource = user_notification_setting`），detail 只含 `ticket_created`，**不记录邮箱**。

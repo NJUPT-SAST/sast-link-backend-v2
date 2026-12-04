@@ -12,7 +12,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 )
 
-// NotificationSettingRepository persists V028's per-administrator notification
+// NotificationSettingRepository persists V027's per-administrator notification
 // preference.
 type NotificationSettingRepository struct {
 	database *gorm.DB
@@ -106,9 +106,11 @@ func (r *NotificationSettingRepository) EligibleEmails(ctx context.Context, user
 }
 
 // ListTicketCreatedRecipients returns the mailboxes subscribed to the
-// new-ticket notice, live administrators only: a demoted or closed account can
-// still hold a row, and it must not keep receiving tickets it can no longer
-// review.
+// new-ticket notice, live administrators only, and only while the stored
+// mailbox is still one the account has proved it reads: a demoted or closed
+// account can still hold a row and must not keep receiving tickets it can no
+// longer review, and an administrator who unbinds the address they subscribed
+// with stops receiving there until they pick another.
 func (r *NotificationSettingRepository) ListTicketCreatedRecipients(ctx context.Context) ([]string, error) {
 	var emails []string
 	err := r.database.WithContext(ctx).
@@ -116,6 +118,11 @@ func (r *NotificationSettingRepository) ListTicketCreatedRecipients(ctx context.
 		Select("user_notification_settings.email").
 		Joins(`JOIN "user" ON "user".id = user_notification_settings.user_id`).
 		Where(`"user".role = ? AND "user".state <> ?`, model.UserRoleAdmin, model.UserStateDeleted).
+		Where(`(user_notification_settings.email = "user".login_email OR EXISTS (
+			SELECT 1 FROM identities
+			WHERE identities.user_id = user_notification_settings.user_id
+			AND identities.provider = ?
+			AND identities.provider_id = user_notification_settings.email))`, model.LoginMethodOtherMail).
 		Order("user_notification_settings.user_id ASC").
 		Scan(&emails).Error
 	if err != nil {

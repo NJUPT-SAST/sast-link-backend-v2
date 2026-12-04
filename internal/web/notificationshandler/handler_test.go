@@ -88,7 +88,7 @@ func TestStatusReturnsThePreferenceWithAnEligibleListThatIsNeverNull(t *testing.
 	router := newTestRouter(Handler{Service: service}, 7)
 
 	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/user/notification-settings", nil))
+	router.ServeHTTP(recorder, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/user/notification-settings", nil))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body)
@@ -110,7 +110,7 @@ func TestUpdatePassesThePrincipalAndTheChangeThrough(t *testing.T) {
 	router := newTestRouter(Handler{Service: service}, 7)
 
 	body := `{"ticket_created":true,"email":"admin@njupt.edu.cn"}`
-	request := httptest.NewRequest(http.MethodPut, "/user/notification-settings", strings.NewReader(body))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/user/notification-settings", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
@@ -133,7 +133,7 @@ func TestUpdateRefusesABodyWithoutTheSwitch(t *testing.T) {
 	service := &fakeService{}
 	router := newTestRouter(Handler{Service: service}, 7)
 
-	request := httptest.NewRequest(http.MethodPut, "/user/notification-settings", strings.NewReader(`{"email":"admin@njupt.edu.cn"}`))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/user/notification-settings", strings.NewReader(`{"email":"admin@njupt.edu.cn"}`))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
@@ -153,7 +153,7 @@ func TestUpdateSurfacesAnIneligibleMailboxAs400WithTheRule(t *testing.T) {
 	}}
 	router := newTestRouter(Handler{Service: service}, 7)
 
-	request := httptest.NewRequest(http.MethodPut, "/user/notification-settings", strings.NewReader(`{"ticket_created":true,"email":"x@y"}`))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/user/notification-settings", strings.NewReader(`{"ticket_created":true,"email":"x@y"}`))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
@@ -171,7 +171,7 @@ func TestUpdateKeepsAStorageFailureOpaque(t *testing.T) {
 	service := &fakeService{updateErr: errors.New("db down")}
 	router := newTestRouter(Handler{Service: service}, 7)
 
-	request := httptest.NewRequest(http.MethodPut, "/user/notification-settings", strings.NewReader(`{"ticket_created":false}`))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/user/notification-settings", strings.NewReader(`{"ticket_created":false}`))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
