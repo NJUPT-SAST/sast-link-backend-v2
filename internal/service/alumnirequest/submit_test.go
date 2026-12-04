@@ -10,6 +10,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/errcode"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 )
 
 func TestSubmitStoresAPendingTicket(t *testing.T) {
@@ -764,4 +765,31 @@ func TestSubmitRecoveryIntent(t *testing.T) {
 			t.Fatalf("submit audit = %+v, want the intent recorded", entry)
 		}
 	})
+}
+
+// A stored ticket tells the subscribed administrators. The hand-off is after the
+// insert and non-blocking, and a dropped notice never fails the submission: the
+// ticket is in the queue whether or not the mail goes out.
+func TestSubmitHandsOffTheTicketNotice(t *testing.T) {
+	t.Parallel()
+
+	notifier := &fakeTicketNotifier{}
+	service := newService(&fakeRequests{}, &fakeUsers{}, &fakeAudit{}, &fakeCaptcha{})
+	service.TicketNotifier = notifier
+	if _, err := service.Submit(context.Background(), validSubmit()); err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+	if len(notifier.jobs) != 1 {
+		t.Fatalf("notices = %d, want 1", len(notifier.jobs))
+	}
+	job := notifier.jobs[0]
+	if job.Kind != ticketnotify.KindAlumniRequest || job.Applicant != "张三" || job.Detail != "B20040101" {
+		t.Fatalf("job = %+v, want the alumnus and the student id", job)
+	}
+
+	full := &fakeTicketNotifier{full: true}
+	service.TicketNotifier = full
+	if _, err := service.Submit(context.Background(), validSubmit()); err != nil {
+		t.Fatalf("Submit() with a full queue error = %v, want the submission unaffected", err)
+	}
 }

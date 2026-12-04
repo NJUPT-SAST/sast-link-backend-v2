@@ -1565,6 +1565,71 @@ paths:
           $ref: "#/components/responses/InternalError"
       security:
         - bearerAuth: []
+  /user/notification-settings:
+    get:
+      summary: 查询新工单邮件通知偏好
+      description: |
+        返回当前管理员的新工单邮件通知偏好。`ticket_created` 为 false（未订阅）时 `email`
+        为空字符串；`eligible_emails` 恒为数组（可为空），列出可选作接收邮箱的地址——
+        本账号登录邮箱在前、已绑定的 other_mail 身份在后。仅 admin 角色可用（403/40300）：
+        通知的是 admin-only 工单队列里的新工单。委派调用需 user:read 或 user:write scope。
+      operationId: getNotificationSettings
+      tags:
+        - Profile
+      parameters: []
+      responses:
+        "200":
+          description: 通知偏好
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 非 admin 角色（40300）
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
+    put:
+      summary: 更新新工单邮件通知偏好
+      description: |
+        订阅或退订新工单邮件通知。`ticket_created` 必填——缺失或非布尔返回 400（40000），
+        缺省不得被读作关闭。`ticket_created=true` 时 `email` 必须是 `eligible_emails` 之一
+        （大小写与首尾空白折叠后比较，存储按清单写法），否则 400（40000）；
+        `ticket_created=false` 时删除偏好行并忽略 `email`。成功返回与 GET 相同的形状。
+        审计 `update_notification_settings`，detail 只含 `ticket_created`，不记录邮箱。
+        委派调用需 user:write scope。
+      operationId: updateNotificationSettings
+      tags:
+        - Profile
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationSettingsUpdate"
+      responses:
+        "200":
+          description: 更新后的通知偏好
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 非 admin 角色（40300）
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
   /user/oauth-client-requests:
     get:
       summary: 我的申请列表
@@ -4462,6 +4527,41 @@ components:
         type: integer
       description: 申请内部主键
   schemas:
+    NotificationSettings:
+      type: object
+      required:
+        - ticket_created
+        - email
+        - eligible_emails
+      properties:
+        ticket_created:
+          type: boolean
+          description: 是否订阅新工单邮件通知（V027 行存在即开启，关闭即删行）
+        email:
+          type: string
+          description: 通知接收邮箱；未订阅时为空字符串
+        eligible_emails:
+          type: array
+          items:
+            type: string
+          description: |
+            可选作接收邮箱的地址：本账号登录邮箱与已绑定的 other_mail 身份，恒为数组。
+            PUT 的 email 只能从这里选——这些都是账号已证明能收信的地址，无需再走验证流程。
+      description: |
+        管理员订阅新工单邮件的偏好（GET /user/notification-settings）。仅 admin 角色：
+        通知的是 admin-only 工单队列。未订阅时 email 为空字符串且偏好行已删除。
+    NotificationSettingsUpdate:
+      type: object
+      required:
+        - ticket_created
+      properties:
+        ticket_created:
+          type: boolean
+          description: true 订阅（email 必须在 eligible_emails 内），false 退订并删除偏好行（忽略 email）
+        email:
+          type: string
+          description: 接收邮箱；仅 ticket_created=true 时读取，须为 eligible_emails 之一（折叠比较，存储按清单写法）
+      description: PUT /user/notification-settings 请求体。仅 admin 角色（40300）。
     BadgeStatus:
       type: object
       required:

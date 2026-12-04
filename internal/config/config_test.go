@@ -43,6 +43,7 @@ func setConfigEnv(t *testing.T, dbUser, dbPassword, dbName string) {
 	// every test that runs ValidateAPIAuth must supply a test-space URL or the
 	// required check fails first.
 	t.Setenv("ALUMNI_RESET_URL", "https://link.example.test/reset")
+	t.Setenv("TICKET_QUEUE_URL", "https://link.example.test/admin/requests")
 	// The tests that exercise Turnstile validation set these explicitly; every other
 	// test assumes they are absent so ValidateAPIAuth() does not fail on a stray
 	// external TURNSTILE_SECRET without a matching action.
@@ -1081,5 +1082,20 @@ func TestValidateAPIAuthAcceptsBareCORSOrigins(t *testing.T) {
 	}
 	if err := cfg.ValidateAPIAuth(); err != nil {
 		t.Fatalf("ValidateAPIAuth() error = %v, want nil for bare origins", err)
+	}
+}
+
+// The queue link in a new-ticket notice is environment-specific and has no
+// default: a deployment that forgets it must fail at boot, not mail every
+// subscribed administrator a link that points at the wrong host.
+func TestTicketQueueURLRequiresExplicitValue(t *testing.T) {
+	setConfigEnv(t, "user", "pass", "db")
+	t.Setenv("TICKET_QUEUE_URL", "   ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if err := cfg.ValidateAPIAuth(); err == nil || !strings.Contains(err.Error(), "TICKET_QUEUE_URL") {
+		t.Fatalf("ValidateAPIAuth() error = %v, want TICKET_QUEUE_URL validation", err)
 	}
 }

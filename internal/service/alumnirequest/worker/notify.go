@@ -11,15 +11,15 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/mailer"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/alumnirequest"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/notifyqueue"
 )
-
-// defaultQueueSize bounds the pending notifications; a bounded queue is what makes
-// Enqueue non-blocking.
-const defaultQueueSize = 64
 
 // writeTimeout bounds delivery-state writes. The delivery context survives
 // the shutdown signal, but is canceled with the shared drain budget.
 const writeTimeout = 5 * time.Second
+
+// operationName labels this worker's queue in logs and metrics.
+const operationName = "alumni_request_notify"
 
 // Requests records delivery state.
 type Requests interface {
@@ -43,7 +43,8 @@ type Mailer interface {
 
 // Notifier consumes queued account-request notifications.
 type Notifier struct {
-	jobs     chan alumnirequest.NotificationJob
+	queue *notifyqueue.Queue[alumnirequest.NotificationJob]
+	// Requests and Mailer are the dependencies; Run refuses to start without them.
 	Requests Requests
 	Mailer   Mailer
 	// ResetURL is the password-reset page an approved applicant is sent to.
@@ -53,15 +54,31 @@ type Notifier struct {
 	Clock        func() time.Time
 }
 
-// New builds a notifier with a bounded queue.
+// New builds a notifier with a bounded queue. Its startup reconcile re-queues
+// only untouched jobs (notify_attempts = 0): a job that was attempted but
+// unconfirmed sits in the console backlog for the resend endpoint, since
+// process death after a send must not become a duplicate email. The attempt is
+// counted by process, never by the reconcile, so notify_attempts stays "sends
+// attempted".
 func New(requests Requests, emailer Mailer, resetURL, supportEmail string) *Notifier {
-	return &Notifier{
-		jobs:         make(chan alumnirequest.NotificationJob, defaultQueueSize),
+	w := &Notifier{
 		Requests:     requests,
 		Mailer:       emailer,
 		ResetURL:     resetURL,
 		SupportEmail: supportEmail,
 	}
+	queue, err := notifyqueue.New(notifyqueue.Options[alumnirequest.NotificationJob]{
+		Name:    operationName,
+		Process: w.process,
+		Backlog: w.listBacklog,
+	})
+	if err != nil {
+		// Process is set above, so this is a construction mistake, not an
+		// environment condition: fail at boot rather than run a dead worker.
+		panic(err)
+	}
+	w.queue = queue
+	return w
 }
 
 // EnqueueAlumniNotification queues one notification, reporting whether it fit.
@@ -70,164 +87,43 @@ func New(requests Requests, emailer Mailer, resetURL, supportEmail string) *Noti
 // on an email, and a full queue must not turn a successful approval into a failed
 // request. A false answer is surfaced to the reviewer as notify_enqueued.
 func (w *Notifier) EnqueueAlumniNotification(job alumnirequest.NotificationJob) bool {
-	if w == nil || w.jobs == nil {
+	if w == nil || w.queue == nil {
 		return false
 	}
-	select {
-	case w.jobs <- job:
-		return true
-	default:
-		return false
-	}
+	return w.queue.Enqueue(job)
 }
 
-// notifyDrainTimeout bounds how long shutdown waits for an in-flight SMTP
-// delivery to finish: a send already talking to the relay is best allowed to
-// land (markNotified then runs), while an indefinite wait would trade the API's
-// shutdown budget for one email.
-const notifyDrainTimeout = 5 * time.Second
-
-// Run consumes the queue until ctx is cancelled. The consumer starts before
-// the startup reconcile so a backlog larger than the queue can drain while it
-// is being re-queued; a full queue then parks the reconcile loop, never the
-// send loop. The reconcile retries with backoff rather than giving up on its
-// first database hiccup — without the retry, one transient error at boot left
-// every untouched verdict unnotified for the process's whole lifetime — and
-// shutdown waits (bounded) for the in-flight delivery to complete.
+// Run consumes the queue until ctx is cancelled, reconciling the backlog first.
 func (w *Notifier) Run(ctx context.Context) error {
-	if w == nil || w.jobs == nil || w.Requests == nil || w.Mailer == nil {
+	if w == nil || w.queue == nil || w.Requests == nil || w.Mailer == nil {
 		return fmt.Errorf("alumni notification worker requires queue, requests and mailer")
 	}
-	deliveryCtx, cancelDelivery := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelDelivery()
-	consumed := make(chan struct{})
-	go func() {
-		defer close(consumed)
-		w.consumeWithDelivery(ctx, deliveryCtx)
-	}()
-	w.reconcileWithRetry(ctx)
-	<-ctx.Done()
-	select {
-	case <-consumed:
-	case <-time.After(notifyDrainTimeout):
-		slog.WarnContext(ctx, "alumni notification drain timed out; in-flight delivery interrupted",
-			"operation", "alumni_request_notify", "stage", "drain")
-	}
-	return nil
+	return w.queue.Run(ctx)
 }
 
-// reconcileWithRetry runs the backlog walk and, when it fails, retries with a
-// capped backoff until it succeeds or the worker stops. Success ends the loop:
-// the walk stays a startup concern, not a periodic re-walk, because re-walking
-// while the queue still holds un-started jobs would duplicate their emails for
-// no new information.
-func (w *Notifier) reconcileWithRetry(ctx context.Context) {
-	delay := time.Minute
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := w.reconcileBacklog(ctx); err == nil {
-			return
-		} else if ctx.Err() == nil {
-			slog.WarnContext(ctx, "alumni notification reconcile failed, retrying",
-				"operation", "alumni_request_notify", "stage", "reconcile_retry",
-				"retry_in", delay.String(), "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-		delay = min(delay*5, 30*time.Minute)
+// listBacklog maps the repository's unnotified rows onto queued jobs. The
+// recipient is the personal email, never the login email: the login address is
+// the deactivated school mailbox that made the applicant apply.
+func (w *Notifier) listBacklog(ctx context.Context, limit int, excludeIDs []int64) ([]notifyqueue.Entry[alumnirequest.NotificationJob], error) {
+	rows, err := w.Requests.ListUnnotifiedReviewed(ctx, limit, excludeIDs)
+	if err != nil {
+		return nil, fmt.Errorf("list unnotified reviewed: %w", err)
 	}
-}
-
-// consumeWithDelivery stops accepting work on ctx cancellation; the in-flight
-// job keeps deliveryCtx until completion or expiry of the shutdown grace.
-func (w *Notifier) consumeWithDelivery(ctx, deliveryCtx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case job := <-w.jobs:
-			if ctx.Err() != nil {
-				return
-			}
-			w.process(deliveryCtx, job)
-		}
-	}
-}
-
-// enqueueWaiting queues a job, waiting for space when the queue is full. Only
-// the startup reconcile uses it, and its consumer is already running, so a
-// drained queue unblocks the wait; the sleep interval is a poll, not a
-// signal, to keep the queue itself single-channel.
-func (w *Notifier) enqueueWaiting(ctx context.Context, job alumnirequest.NotificationJob) bool {
-	for {
-		if w.EnqueueAlumniNotification(job) {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
-// reconcileBacklog re-queues notifications the in-memory queue lost to a
-// restart. Only untouched jobs (notify_attempts = 0) are picked up: a job that
-// was attempted but unconfirmed sits in the console backlog for the resend
-// endpoint, since process death after a send must not become a duplicate email.
-// The attempt is counted by process, not here — notify_attempts stays "sends
-// attempted", and a claim-then-queue here would double-count every reconciled
-// job. Seen tickets are excluded from later batches, because the queue consumes
-// asynchronously and a row is only counted once its send starts, so a plain
-// cursor would re-list the oldest batch until the worker caught up. A full
-// queue parks the walk until the running consumer frees a slot, so a backlog
-// of any size is drained in this process rather than left for the next
-// restart. Two instances reconciling the same rows in the same instant can
-// both enqueue; the window is a cold-start millisecond with an un-consumed
-// job in one queue, and a duplicate email beats a permanent off-by-two
-// counter.
-func (w *Notifier) reconcileBacklog(ctx context.Context) error {
-	const reconcileBatch = 32
-	seen := make(map[int64]struct{})
-	for {
-		exclude := make([]int64, 0, len(seen))
-		for id := range seen {
-			exclude = append(exclude, id)
-		}
-		rows, err := w.Requests.ListUnnotifiedReviewed(ctx, reconcileBatch, exclude)
-		if err != nil {
-			return fmt.Errorf("list unnotified reviewed: %w", err)
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		for _, row := range rows {
-			seen[row.ID] = struct{}{}
-			// The seen set feeds the exclusion list one parameter per row; past
-			// this bound it resets rather than growing toward PostgreSQL's
-			// parameter ceiling. A reset may re-list rows still queued but
-			// un-started — the same duplicate-email tradeoff the restart race
-			// already accepts, and only reachable with a backlog of thousands.
-			if len(seen) > 10_000 {
-				seen = map[int64]struct{}{row.ID: {}}
-			}
-			if !w.enqueueWaiting(ctx, alumnirequest.NotificationJob{
+	entries := make([]notifyqueue.Entry[alumnirequest.NotificationJob], 0, len(rows))
+	for _, row := range rows {
+		entries = append(entries, notifyqueue.Entry[alumnirequest.NotificationJob]{
+			ID: row.ID,
+			Job: alumnirequest.NotificationJob{
 				RequestID:    row.ID,
 				Recipient:    row.PersonalEmail,
 				Name:         row.Name,
 				Approved:     row.Status == model.AlumniRequestStatusApproved,
 				Recovered:    row.Intent == model.AlumniRequestIntentRecover,
 				RejectReason: row.RejectReason,
-			}) {
-				return ctx.Err()
-			}
-		}
+			},
+		})
 	}
+	return entries, nil
 }
 
 func (w *Notifier) now() time.Time {
@@ -289,7 +185,7 @@ func logFailure(ctx context.Context, job alumnirequest.NotificationJob, stage st
 		return
 	}
 	slog.ErrorContext(ctx, "alumni request notification failed",
-		"operation", "alumni_request_notify",
+		"operation", operationName,
 		"stage", stage,
 		"request_id", job.RequestID,
 		"approved", job.Approved,

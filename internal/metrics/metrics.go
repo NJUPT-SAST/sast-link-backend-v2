@@ -84,9 +84,10 @@ const (
 	FailOpenDevice       = "device"
 
 	// SMTP operation names for the external-request metric.
-	SMTPSendPlain        = "plain"
-	SMTPSendVerifyPrefix = "verify_" // + VerificationPurpose (register/reset_password/bind_email)
-	SMTPSendAlumni       = "alumni_result"
+	SMTPSendPlain         = "plain"
+	SMTPSendVerifyPrefix  = "verify_" // + VerificationPurpose (register/reset_password/bind_email)
+	SMTPSendAlumni        = "alumni_result"
+	SMTPSendTicketCreated = "ticket_created"
 
 	// External dependency and operation names.
 	ExtTurnstile      = "turnstile"

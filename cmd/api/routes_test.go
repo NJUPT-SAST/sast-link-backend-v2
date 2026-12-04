@@ -16,6 +16,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/clientrequesthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/departmenthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/middleware"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/notificationshandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthloginhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/sessionhandler"
@@ -59,6 +60,10 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		RequireAdmin: passthrough,
 	})
 	departmenthandler.RegisterRoutes(router)
+	notificationshandler.RegisterRoutes(router, notificationshandler.Handler{}, notificationshandler.Gates{
+		RequireAuth: passthrough, RequireReadScope: passthrough, RequireWriteScope: passthrough,
+		RequireAdmin: passthrough,
+	})
 
 	registered := make(map[string]bool)
 	for _, route := range router.Routes() {
@@ -132,6 +137,9 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		http.MethodGet + " /admin/oauth-client-requests/:id",
 		http.MethodPost + " /admin/oauth-client-requests/:id/approve",
 		http.MethodPost + " /admin/oauth-client-requests/:id/reject",
+		// The administrators' new-ticket notice preference.
+		http.MethodGet + " /user/notification-settings",
+		http.MethodPut + " /user/notification-settings",
 		http.MethodGet + " /admin/users",
 		http.MethodGet + " /admin/users/:id",
 		http.MethodPost + " /admin/users",

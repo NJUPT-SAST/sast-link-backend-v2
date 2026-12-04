@@ -3,6 +3,7 @@ package adminclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/scope"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/validate"
 )
 
@@ -142,8 +144,39 @@ func (s RequestService) SubmitRequest(ctx context.Context, input SubmitRequestIn
 		return nil, newError(ErrInternal, "创建申请失败", err)
 	}
 	s.auditSubmit(ctx, input, request, true, 0)
+	s.notifyTicketCreated(ctx, request)
 	result := toRequest(request, nil)
 	return &result, nil
+}
+
+// notifyTicketCreated tells the subscribed administrators an application has
+// landed. Best-effort and after the insert: a name lookup that fails still sends
+// the notice, naming the applicant by id — the ticket is in the queue either way.
+func (s RequestService) notifyTicketCreated(ctx context.Context, request *model.OAuthClientRequest) {
+	if s.Notifier == nil {
+		return
+	}
+	applicant := fmt.Sprintf("用户 #%d", request.RequesterID)
+	if s.Users != nil {
+		names, err := s.Users.NamesByIDs(ctx, []int64{request.RequesterID})
+		if err != nil {
+			slog.WarnContext(ctx, "client request notice: applicant name unavailable", "error", err)
+		} else if name := names[request.RequesterID]; name != "" {
+			applicant = name
+		}
+	}
+	submittedAt := request.CreatedAt
+	if submittedAt.IsZero() {
+		submittedAt = s.now()
+	}
+	if !s.Notifier.EnqueueTicketCreated(ticketnotify.Job{
+		Kind:        ticketnotify.KindClientRequest,
+		Applicant:   applicant,
+		Detail:      request.ClientName,
+		SubmittedAt: submittedAt,
+	}) {
+		slog.WarnContext(ctx, "ticket notice dropped: queue full", "request_id", request.ID)
+	}
 }
 
 // allowSubmit applies the per-applicant throttle. Fail-open: the limiter is a

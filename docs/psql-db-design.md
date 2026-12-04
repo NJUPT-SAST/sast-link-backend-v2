@@ -378,7 +378,7 @@ CREATE TABLE audit_logs (
 |---|---|
 |`id`||
 |`user_id`|删除用户后保留日志|
-|`action`|操作类型：register / login / logout / change_password / reset_password / oauth_bind / oauth_unbind / update_profile / upload_avatar / admin_user_update / admin_user_delete / admin_user_restore / admin_oauth_client_create / admin_oauth_client_update / admin_oauth_client_rotate_secret / admin_oauth_client_delete / oauth_client_update / oauth_client_rotate_secret / oauth_client_delete / oauth_authorize / oauth_token / oauth_revoke|
+|`action`|操作类型：register / login / logout / change_password / reset_password / oauth_bind / oauth_unbind / update_profile / upload_avatar / admin_user_update / admin_user_delete / admin_user_restore / admin_oauth_client_create / admin_oauth_client_update / admin_oauth_client_rotate_secret / admin_oauth_client_delete / oauth_client_update / oauth_client_rotate_secret / oauth_client_delete / oauth_authorize / oauth_token / oauth_revoke / update_notification_settings|
 |`resource`|操作对象类型|
 |`resource_id`|操作对象 ID|
 |`detail`|JSONB 详情，各 action 结构见下文|
@@ -414,6 +414,7 @@ NULL 是有意义的取值：**没有任何 OAuth 凭证授权该操作** ——
 | 客户端注册（`admin_oauth_client_create`） | `{"client_name": "string", "client_type": "third_party", "owner_user_id": 12, "admin_scope": true}`（`admin_scope` / `user_scope` 仅在提交含对应能力 scope 时出现；`owner_user_id` 为最终生效的所有者） |
 | 所有者面客户端操作（`oauth_client_update` / `oauth_client_rotate_secret` / `oauth_client_delete`） | 与下行的 `admin_oauth_client_*` 同形，`resource = oauth_client`，无 `admin_` 前缀以区分所有者与操作员 |
 | 客户端更新（`admin_oauth_client_update`） | `{"changed_fields": [...], "is_active": bool, "owner_user_id": 12, "revoked_tokens": 3, "admin_scope_granted": ["admin:write"], "admin_scope_revoked": true, "user_scope_granted": ["user:read"], "user_scope_revoked": true, "scopes_removed": [...]}`（能力字段按发生情况出现） |
+| 通知偏好（`update_notification_settings`） | `{"ticket_created": bool}`（不含邮箱） |
 
 > **历史兼容**：dump 中现有 `audit_logs` 数据为 V1 people_link 迁移产物，detail 格式为
 > `{"source": "people_link_merge", "action_type": "migration", "migrated_at": "...", "needs_password_reset": false}`。
@@ -707,6 +708,13 @@ import，把事务交给服务层会破掉分层。
 通知状态之所以入库而不是只靠 channel 与日志：通过邮件是校友唯一的「去 `/reset` 设置密码」
 指引，丢了等于建号白做，而队列长度与 slog 都不可查询。配套有手动重发端点。
 
+投递状态是结果邮件独有的。新工单提醒（管理员订阅，见
+[user_notification_settings](#user_notification_settings-通知偏好v027)）复用同一个有界队列
+骨架——它已从结果邮件 worker 抽为 `internal/service/notifyqueue`（非阻塞入队、单消费者、
+可选启动对账、有界排空）——但**没有对应的状态列**：工单本身已在数据库与控制台队列里，
+提醒丢了只损失管理员的一次登录间隔，申请人从不会等这封邮件，无状态可回写、无重发可触发、
+无启动对账；收件人也在发送时才解析，订阅变更即时生效。
+
 ### 其他约定
 
 - `created_user_id` / `reviewed_by` 用 `ON DELETE SET NULL`：账号被注销后工单历史仍需保留
@@ -767,6 +775,39 @@ CREATE TABLE oauth_client_requests (
 **CASCADE 与 SET NULL**：申请人账号被物理清除时工单随之消失（已批准的也是——客户端保留，`owner_user_id` 置 NULL 变未认领）；客户端被删除时 `created_client_pk` 置 NULL，工单历史保留，`client_id` 读作 null。
 
 **保留期**：`DeleteExpiredOAuthClientRequests` 在 alumni 谓词（`status <> 'pending' AND reviewed_at IS NOT NULL AND reviewed_at < ?`）之外多留一类行：**已批准、third_party、尚未领取**（`claimed_at IS NULL`）——领取以工单为键，清掉它会把客户端永久留在未激活、无密钥的状态，只能删除后重新申请。公开客户端没有密钥可领，其已批准工单按时清理。
+
+## user_notification_settings 通知偏好（V027）
+
+```sql
+CREATE TABLE user_notification_settings (
+    user_id    BIGINT PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+    email      TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+V027 新增。管理员对「新工单落库」邮件提醒的订阅：两类工单（`alumni_requests` /
+`oauth_client_requests`）提交落库后，`internal/service/ticketnotify` worker 把摘要投递给
+本表命中的收件人；偏好本身由 `GET`/`PUT /user/notification-settings`（仅 admin 角色）维护。
+
+**行存在即开关**：没有 `enabled` 之类的布尔列——订阅写入一行，退订删除该行。
+`PUT ... {"ticket_created": false}` 是 DELETE 而非 UPDATE：删除幂等（行已不在同样成功），
+也不存在「已关闭但残留旧邮箱」的中间态。`updated_at` 由仓储层的 upsert
+（`ON CONFLICT (user_id) DO UPDATE`）随 `email` 一并写，不需要 V001 的
+`update_updated_at_column()` 触发器。
+
+**`email` 的约束由服务层保证**：表上没有指向 `user.login_email` 或 `identities` 的外键，
+也没有 CHECK——收件邮箱必须是本账号的登录邮箱或已绑定的 `other_mail` 身份，规则只在服务层
+实现（大小写与首尾空白折叠后与 `eligible_emails` 比对，按清单写法存储）。这些地址是账号已
+证明能收信的邮箱，偏好因此不需要自己的验证流程；数据库层再存一份判据只会漂移。
+
+**级联，而非 SET NULL**：偏好离开账号没有意义——账号被物理清除时行随之消失。与
+`alumni_requests` 的历史留存不同，这不是需要追溯的记录。
+
+**收件人查询**：`ListTicketCreatedRecipients` `JOIN "user"` 且只取
+`role = 'admin' AND state <> 'is_deleted'`，按 `user_id` 排序。收件人在发送时才解析，
+因此已降级或已注销的账号即使残留订阅行也收不到——它已无法再看工单队列，没有理由继续收
+新工单提醒。行内的 `email` 还必须是账号此刻仍拥有的地址（等于 `login_email`，或仍是其 `other_mail` 绑定的 `provider_id`）：管理员解绑了订阅时所用的邮箱就收不到，直到换一个——而不是继续发往一个账号已不再拥有的邮箱。
 
 ## oauth_grants 授权记录
 
