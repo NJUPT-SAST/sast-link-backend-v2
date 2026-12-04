@@ -89,6 +89,12 @@ var (
 	}
 	// ErrRequestReviewed is a verdict or claim against a request that already
 	// carries one. One code for every ticket kind.
+	// ErrRequestNotReviewed is a verdict-email resend for a request that carries
+	// no verdict yet: there is nothing to tell the applicant.
+	ErrRequestNotReviewed = &Error{
+		Kind: KindStateConflict, Code: errcode.CodeValidationFailed, Message: "该申请尚未处理",
+	}
+
 	ErrRequestReviewed = &Error{
 		Kind: KindStateConflict, Code: errcode.CodeRequestReviewed, Message: "该申请已被处理",
 	}

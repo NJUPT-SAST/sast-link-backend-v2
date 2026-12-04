@@ -67,14 +67,41 @@ type RequestService struct {
 	// the applicant by id instead.
 	Users RequestUsers
 	// Notifier hands the new-ticket notice to the administrators who subscribed
-	// to it. Nil disables the notice (tests).
-	Notifier ticketnotify.Dispatcher
+	// to it, and ResultNotifier the verdict email to the applicant. Nil disables
+	// either (tests).
+	Notifier       ticketnotify.Dispatcher
+	ResultNotifier RequestNotificationDispatcher
+}
+
+// RequestNotificationJob is one verdict email to deliver.
+type RequestNotificationJob struct {
+	RequestID int64
+	// Recipient is the applicant's login email: an in-app applicant is a live
+	// member, so the login address is the one that works.
+	Recipient    string
+	Name         string
+	ClientName   string
+	Confidential bool
+	Approved     bool
+	// ClientID is read on an approval only.
+	ClientID string
+	// SecretPending is an approval of a confidential client whose secret the
+	// applicant has not generated yet.
+	SecretPending bool
+	RejectReason  string
+}
+
+// RequestNotificationDispatcher hands verdict-email work to the background
+// worker. Enqueue is non-blocking and returns false when the queue is full,
+// which the caller reports as notify_enqueued rather than failing the verdict.
+type RequestNotificationDispatcher interface {
+	EnqueueRequestResult(job RequestNotificationJob) bool
 }
 
 // RequestUsers answers the one question the new-ticket notice asks: who is
 // applying. A batch read so the shape matches the registry's other name lookups.
 type RequestUsers interface {
-	NamesByIDs(ctx context.Context, ids []int64) (map[int64]string, error)
+	ContactsByIDs(ctx context.Context, ids []int64) (map[int64]repository.UserContact, error)
 }
 
 const (
@@ -123,13 +150,21 @@ type Request struct {
 	// claim activates it.
 	SecretPending bool
 	ReviewedAt    *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// NotifiedAt and NotifyAttempts are the verdict email's delivery state, as
+	// on alumni tickets: the counter moves before each send, the timestamp only
+	// after the SMTP server accepts.
+	NotifiedAt     *time.Time
+	NotifyAttempts int
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // RequestQueueFilter is the reviewer's list filter.
 type RequestQueueFilter struct {
-	Status   *model.OAuthClientRequestStatus
+	Status *model.OAuthClientRequestStatus
+	// Notified is tri-state: nil means "do not filter"; false is the console's
+	// backlog of reviewed requests whose verdict email has not landed.
+	Notified *bool
 	Page     int
 	PageSize int
 }
@@ -163,6 +198,20 @@ type ReviewRequestInput struct {
 // only when the applicant claims it, so the reviewer never holds one.
 type ApproveResult struct {
 	Request Request
+	// NotifyEnqueued answers "did the verdict email make it into the queue", not
+	// "was it delivered"; false tells the reviewer to use the resend endpoint.
+	NotifyEnqueued bool
+}
+
+// RejectResult is the rejected request plus whether its email was queued.
+type RejectResult struct {
+	Request        Request
+	NotifyEnqueued bool
+}
+
+// ReviewResult is the outcome of a resend.
+type ReviewResult struct {
+	NotifyEnqueued bool
 }
 
 // ClaimResult is the applicant's one-time secret.
@@ -191,6 +240,8 @@ func toRequest(stored *model.OAuthClientRequest, clientID *string) Request {
 		ClientID:        clientID,
 		SecretPending:   secretPending,
 		ReviewedAt:      stored.ReviewedAt,
+		NotifiedAt:      stored.NotifiedAt,
+		NotifyAttempts:  stored.NotifyAttempts,
 		CreatedAt:       stored.CreatedAt.UTC(),
 		UpdatedAt:       stored.UpdatedAt.UTC(),
 	}

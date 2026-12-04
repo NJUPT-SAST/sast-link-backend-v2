@@ -137,6 +137,7 @@ func TestSessionAndOAuthRoutesCoexist(t *testing.T) {
 		http.MethodGet + " /admin/oauth-client-requests/:id",
 		http.MethodPost + " /admin/oauth-client-requests/:id/approve",
 		http.MethodPost + " /admin/oauth-client-requests/:id/reject",
+		http.MethodPost + " /admin/oauth-client-requests/:id/resend-notification",
 		// The administrators' new-ticket notice preference.
 		http.MethodGet + " /user/notification-settings",
 		http.MethodPut + " /user/notification-settings",

@@ -3,6 +3,7 @@ package adminclient
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
@@ -26,9 +27,10 @@ func (s RequestService) ListRequests(ctx context.Context, filter RequestQueueFil
 		return nil, newError(ErrInvalidInput, "page_size 超出上限", nil)
 	}
 	stored, total, err := s.Requests.List(ctx, repository.OAuthClientRequestFilter{
-		Status: filter.Status,
-		Limit:  size,
-		Offset: (page - 1) * size,
+		Status:   filter.Status,
+		Notified: filter.Notified,
+		Limit:    size,
+		Offset:   (page - 1) * size,
 	})
 	if err != nil {
 		return nil, newError(ErrInternal, "查询申请队列失败", err)
@@ -100,8 +102,14 @@ func (s RequestService) ApproveRequest(ctx context.Context, input ReviewRequestI
 	}
 	s.auditReview(ctx, input, approved, true, true, 0)
 	s.auditApprovedClient(ctx, input, client, approved)
+
+	// The verdict has committed; the email follows it out of band, and a queue
+	// that cannot take it is reported to the reviewer, never returned as a
+	// failed approval.
+	job, ready := s.resultJob(ctx, approved, &client.ClientID)
+	enqueued := ready && s.enqueueResult(job)
 	result := toRequest(approved, &client.ClientID)
-	return &ApproveResult{Request: result}, nil
+	return &ApproveResult{Request: result, NotifyEnqueued: enqueued}, nil
 }
 
 // buildApprovedClient re-validates the snapshot and assembles the registration
@@ -158,7 +166,7 @@ func (s RequestService) checkCapabilityScopeGrant(grant capabilityScopeGrant) er
 
 // RejectRequest records a rejection; the reason is mandatory because it is the
 // applicant's only account of what to change.
-func (s RequestService) RejectRequest(ctx context.Context, input ReviewRequestInput) (*Request, error) {
+func (s RequestService) RejectRequest(ctx context.Context, input ReviewRequestInput) (*RejectResult, error) {
 	if s.Requests == nil {
 		return nil, newError(ErrInternal, "申请仓储未配置", nil)
 	}
@@ -185,8 +193,105 @@ func (s RequestService) RejectRequest(ctx context.Context, input ReviewRequestIn
 		return nil, reviewError(err)
 	}
 	s.auditReview(ctx, input, rejected, false, true, 0)
-	result := toRequest(rejected, nil)
-	return &result, nil
+
+	job, ready := s.resultJob(ctx, rejected, nil)
+	enqueued := ready && s.enqueueResult(job)
+	return &RejectResult{Request: toRequest(rejected, nil), NotifyEnqueued: enqueued}, nil
+}
+
+// ResendRequestNotification re-queues the verdict email for a reviewed request;
+// the reviewer asks for it when the console shows the applicant was never
+// reached. A pending request has no verdict to send and is refused, like the
+// alumni resend.
+func (s RequestService) ResendRequestNotification(ctx context.Context, input ReviewRequestInput) (*ReviewResult, error) {
+	if s.Requests == nil {
+		return nil, newError(ErrInternal, "申请仓储未配置", nil)
+	}
+	current, err := s.Requests.Get(ctx, input.RequestID)
+	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, repository.ErrInvalidArgument) {
+		s.auditResend(ctx, input, nil, false, ErrRequestNotFound.Code, false)
+		return nil, newError(ErrRequestNotFound, ErrRequestNotFound.Message, nil)
+	}
+	if err != nil {
+		s.auditResend(ctx, input, nil, false, ErrInternal.Code, false)
+		return nil, newError(ErrInternal, "查询申请失败", err)
+	}
+	if current.Status == model.OAuthClientRequestStatusPending {
+		s.auditResend(ctx, input, current, false, ErrRequestNotReviewed.Code, false)
+		return nil, newError(ErrRequestNotReviewed, ErrRequestNotReviewed.Message, nil)
+	}
+	var clientID *string
+	if current.CreatedClientPK != nil {
+		if s.Clients == nil {
+			s.auditResend(ctx, input, current, false, ErrInternal.Code, false)
+			return nil, newError(ErrInternal, "客户端仓储未配置", nil)
+		}
+		// The client's public identifier lives on the registration; one lookup by
+		// key, with a deleted client reading as "nothing to name".
+		client, err := s.Clients.FindByID(ctx, *current.CreatedClientPK)
+		switch {
+		case err == nil && client != nil:
+			id := client.ClientID
+			clientID = &id
+		case errors.Is(err, repository.ErrNotFound):
+		default:
+			s.auditResend(ctx, input, current, false, ErrInternal.Code, false)
+			return nil, newError(ErrInternal, "查询 OAuth 客户端失败", err)
+		}
+	}
+	job, ready := s.resultJob(ctx, current, clientID)
+	enqueued := ready && s.enqueueResult(job)
+	s.auditResend(ctx, input, current, true, 0, enqueued)
+	return &ReviewResult{NotifyEnqueued: enqueued}, nil
+}
+
+// resultJob assembles the verdict email from the stored request and the
+// applicant's account. ready is false when the applicant cannot be reached at
+// all — the account is gone or unreadable — in which case there is nothing to
+// queue and the reviewer is told so.
+func (s RequestService) resultJob(ctx context.Context, stored *model.OAuthClientRequest, clientID *string) (RequestNotificationJob, bool) {
+	job := RequestNotificationJob{
+		RequestID:    stored.ID,
+		ClientName:   stored.ClientName,
+		Confidential: stored.ClientType == model.ClientTypeThirdParty,
+		Approved:     stored.Status == model.OAuthClientRequestStatusApproved,
+		RejectReason: stored.RejectReason,
+		SecretPending: stored.Status == model.OAuthClientRequestStatusApproved &&
+			stored.ClaimedAt == nil && stored.CreatedClientPK != nil &&
+			stored.ClientType == model.ClientTypeThirdParty,
+	}
+	if job.Approved && clientID != nil {
+		job.ClientID = *clientID
+	}
+	if job.Approved && job.ClientID == "" {
+		// The approved client has since been deleted: an approval with no client
+		// to name is not a verdict the applicant can act on, and the mailer would
+		// refuse it after counting an attempt.
+		return job, false
+	}
+	if s.Users == nil {
+		return job, false
+	}
+	contacts, err := s.Users.ContactsByIDs(ctx, []int64{stored.RequesterID})
+	if err != nil {
+		slog.WarnContext(ctx, "client request result email: applicant contact unavailable",
+			"request_id", stored.ID, "error", err)
+		return job, false
+	}
+	contact := contacts[stored.RequesterID]
+	if contact.LoginEmail == "" {
+		return job, false
+	}
+	job.Recipient = contact.LoginEmail
+	job.Name = contact.Name
+	return job, true
+}
+
+func (s RequestService) enqueueResult(job RequestNotificationJob) bool {
+	if s.ResultNotifier == nil {
+		return false
+	}
+	return s.ResultNotifier.EnqueueRequestResult(job)
 }
 
 // reviewError maps the repository's transaction outcomes to the request
