@@ -16,6 +16,7 @@ const (
 	actionClaimRequest  = "oauth_client_request_claim"
 	actionApproveReview = "admin_oauth_client_request_approve"
 	actionRejectReview  = "admin_oauth_client_request_reject"
+	actionResendResult  = "oauth_client_request_resend_notification"
 
 	// auditRequestResource is the audit_logs.resource for every request action.
 	auditRequestResource = "oauth_client_request"
@@ -128,6 +129,28 @@ func (s RequestService) auditApprovedClient(ctx context.Context, input ReviewReq
 		Action:        actionCreateClient,
 		ResourceID:    &client.ClientID,
 		Success:       true,
+		ClientIP:      input.ClientIP,
+		UserAgent:     input.UserAgent,
+		Detail:        detail,
+	})
+}
+
+// auditResend records a verdict-email resend: the request it concerns and
+// whether the email made it into the queue.
+func (s RequestService) auditResend(ctx context.Context, input ReviewRequestInput, request *model.OAuthClientRequest, success bool, errCode int) {
+	detail := map[string]any{}
+	if request != nil {
+		detail["requester_user_id"] = request.RequesterID
+		detail["client_name"] = request.ClientName
+	}
+	s.auditor().audit(ctx, auditParams{
+		AdminUserID:   input.AdminUserID,
+		ActorClientID: input.ActorClientID,
+		Action:        actionResendResult,
+		Resource:      auditRequestResource,
+		ResourceID:    requestResourceID(request),
+		Success:       success,
+		ErrCode:       errCode,
 		ClientIP:      input.ClientIP,
 		UserAgent:     input.UserAgent,
 		Detail:        detail,

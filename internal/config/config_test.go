@@ -44,6 +44,7 @@ func setConfigEnv(t *testing.T, dbUser, dbPassword, dbName string) {
 	// required check fails first.
 	t.Setenv("ALUMNI_RESET_URL", "https://link.example.test/reset")
 	t.Setenv("TICKET_QUEUE_URL", "https://link.example.test/admin/requests")
+	t.Setenv("OAUTH_CLIENT_PANEL_URL", "https://link.example.test/admin/oauth-clients")
 	// The tests that exercise Turnstile validation set these explicitly; every other
 	// test assumes they are absent so ValidateAPIAuth() does not fail on a stray
 	// external TURNSTILE_SECRET without a matching action.
@@ -1097,5 +1098,17 @@ func TestTicketQueueURLRequiresExplicitValue(t *testing.T) {
 	}
 	if err := cfg.ValidateAPIAuth(); err == nil || !strings.Contains(err.Error(), "TICKET_QUEUE_URL") {
 		t.Fatalf("ValidateAPIAuth() error = %v, want TICKET_QUEUE_URL validation", err)
+	}
+}
+
+func TestOAUTHClientPanelURLRequiresExplicitValue(t *testing.T) {
+	setConfigEnv(t, "user", "pass", "db")
+	t.Setenv("OAUTH_CLIENT_PANEL_URL", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if err := cfg.ValidateAPIAuth(); err == nil || !strings.Contains(err.Error(), "OAUTH_CLIENT_PANEL_URL") {
+		t.Fatalf("ValidateAPIAuth() error = %v, want OAUTH_CLIENT_PANEL_URL validation", err)
 	}
 }

@@ -27,7 +27,8 @@ type RequestService interface {
 	ListRequests(ctx context.Context, filter adminclient.RequestQueueFilter) (*adminclient.RequestPage, error)
 	GetRequest(ctx context.Context, requestID int64) (*adminclient.Request, error)
 	ApproveRequest(ctx context.Context, input adminclient.ReviewRequestInput) (*adminclient.ApproveResult, error)
-	RejectRequest(ctx context.Context, input adminclient.ReviewRequestInput) (*adminclient.Request, error)
+	RejectRequest(ctx context.Context, input adminclient.ReviewRequestInput) (*adminclient.RejectResult, error)
+	ResendRequestNotification(ctx context.Context, input adminclient.ReviewRequestInput) (*adminclient.ReviewResult, error)
 }
 
 // Handler serves both surfaces of the request flow.
@@ -83,6 +84,7 @@ func RegisterAdminRoutes(r gin.IRouter, h Handler, g AdminGates) {
 	queue.GET("/:id", g.RequireReadScope, g.RequireAdmin, h.Get)
 	queue.POST("/:id/approve", g.RequireWriteScope, g.RequireAdmin, h.Approve)
 	queue.POST("/:id/reject", g.RequireWriteScope, g.RequireAdmin, h.Reject)
+	queue.POST("/:id/resend-notification", g.RequireWriteScope, g.RequireAdmin, h.ResendNotification)
 }
 
 // submitRequest is an application. There is no client_id, owner_user_id or
@@ -199,6 +201,12 @@ func (h Handler) List(c *gin.Context) {
 		return
 	}
 	filter := adminclient.RequestQueueFilter{Page: page, PageSize: pageSize}
+	notified, err := webutil.ParseOptionalBool(c.Query("notified"))
+	if err != nil {
+		response.Error(c, badRequest())
+		return
+	}
+	filter.Notified = notified
 	if raw := c.Query("status"); raw != "" {
 		status := model.OAuthClientRequestStatus(raw)
 		if !status.Valid() {
@@ -262,7 +270,7 @@ func (h Handler) Approve(c *gin.Context) {
 		respond(c, err)
 		return
 	}
-	response.Created(c, mapRequest(result.Request))
+	response.Created(c, verdictResponse{requestDTO: mapRequest(result.Request), NotifyEnqueued: result.NotifyEnqueued})
 }
 
 // rejectRequest carries the mandatory reason.
@@ -300,7 +308,34 @@ func (h Handler) Reject(c *gin.Context) {
 		respond(c, err)
 		return
 	}
-	response.Ok(c, mapRequest(*rejected))
+	response.Ok(c, verdictResponse{requestDTO: mapRequest(rejected.Request), NotifyEnqueued: rejected.NotifyEnqueued})
+}
+
+// ResendNotification re-queues the verdict email for a reviewed request, for
+// the applicant the console shows was never reached.
+func (h Handler) ResendNotification(c *gin.Context) {
+	principal, ok := middleware.PrincipalFrom(c)
+	if !ok {
+		response.Error(c, internalError())
+		return
+	}
+	id, ok := web.ParsePositiveID(c.Param("id"))
+	if !ok {
+		respond(c, adminclient.ErrRequestNotFound)
+		return
+	}
+	result, err := h.Requests.ResendRequestNotification(c.Request.Context(), adminclient.ReviewRequestInput{
+		RequestID:     id,
+		AdminUserID:   principal.UserID,
+		ActorClientID: principal.ClientID,
+		ClientIP:      c.ClientIP(),
+		UserAgent:     c.Request.UserAgent(),
+	})
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	response.Ok(c, notifyResponse{NotifyEnqueued: result.NotifyEnqueued})
 }
 
 // respond maps a service error to the envelope. The request surface has its own

@@ -36,8 +36,11 @@ func NewOAuthClientRequest(database *gorm.DB) *OAuthClientRequestRepository {
 // the page, as everywhere else in the console.
 type OAuthClientRequestFilter struct {
 	Status *model.OAuthClientRequestStatus
-	Limit  int
-	Offset int
+	// Notified is tri-state: nil means "do not filter"; the console reads false as
+	// the backlog of reviewed requests whose result email has not landed.
+	Notified *bool
+	Limit    int
+	Offset   int
 }
 
 func (r *OAuthClientRequestRepository) Create(ctx context.Context, request *model.OAuthClientRequest) error {
@@ -111,6 +114,13 @@ func (r *OAuthClientRequestRepository) List(ctx context.Context, filter OAuthCli
 	query := r.database.WithContext(ctx).Model(&model.OAuthClientRequest{})
 	if filter.Status != nil {
 		query = query.Where("status = ?", *filter.Status)
+	}
+	if filter.Notified != nil {
+		if *filter.Notified {
+			query = query.Where("notified_at IS NOT NULL")
+		} else {
+			query = query.Where("notified_at IS NULL")
+		}
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -363,4 +373,74 @@ func roleAllowed(allowed []model.UserRole, role model.UserRole) bool {
 		}
 	}
 	return false
+}
+
+// UnnotifiedRequest is a reviewed request whose result email was never
+// attempted, with what the email needs from the rows around it: the applicant's
+// login email and name, and the approved client's public identifier.
+type UnnotifiedRequest struct {
+	ID              int64
+	RequesterID     int64                          `gorm:"column:requester_user_id"`
+	LoginEmail      string                         `gorm:"column:login_email"`
+	Name            string                         `gorm:"column:name"`
+	ClientName      string                         `gorm:"column:client_name"`
+	ClientType      model.ClientType               `gorm:"column:client_type"`
+	Status          model.OAuthClientRequestStatus `gorm:"column:status"`
+	RejectReason    string                         `gorm:"column:reject_reason"`
+	CreatedClientPK *int64                         `gorm:"column:created_client_pk"`
+	ClientID        *string                        `gorm:"column:client_id"`
+	ClaimedAt       *time.Time                     `gorm:"column:claimed_at"`
+}
+
+// ListUnnotifiedReviewed returns reviewed requests whose result email was never
+// attempted, oldest review first, capped at limit and skipping excludeIDs. The
+// partial index on (status <> pending, notified_at IS NULL) serves the predicate;
+// the exclusion lets a re-queuing process walk a backlog longer than one batch
+// without re-listing rows it already queued but has not started sending.
+func (r *OAuthClientRequestRepository) ListUnnotifiedReviewed(ctx context.Context, limit int, excludeIDs []int64) ([]UnnotifiedRequest, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("%w: limit must be positive", ErrInvalidArgument)
+	}
+	query := r.database.WithContext(ctx).
+		Table("oauth_client_requests AS r").
+		Select("r.id, r.requester_user_id, u.login_email, u.name, r.client_name, r.client_type, r.status, r.reject_reason, r.created_client_pk, c.client_id, r.claimed_at").
+		Joins(`JOIN "user" u ON u.id = r.requester_user_id`).
+		Joins("LEFT JOIN oauth_clients c ON c.id = r.created_client_pk").
+		Where("r.status <> ? AND r.notified_at IS NULL AND r.notify_attempts = 0", model.OAuthClientRequestStatusPending).
+		Order("r.reviewed_at ASC")
+	if len(excludeIDs) > 0 {
+		query = query.Where("r.id NOT IN ?", excludeIDs)
+	}
+	rows := make([]UnnotifiedRequest, 0, limit)
+	if err := query.Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list unnotified reviewed OAuth client requests: %w", err)
+	}
+	return rows, nil
+}
+
+// MarkNotifyAttempt increments the delivery counter before a send is attempted,
+// so a process killed mid-send leaves "tried, not confirmed" on the row.
+func (r *OAuthClientRequestRepository) MarkNotifyAttempt(ctx context.Context, requestID int64) error {
+	if requestID <= 0 {
+		return fmt.Errorf("%w: request id must be positive", ErrInvalidArgument)
+	}
+	if err := r.database.WithContext(ctx).Model(&model.OAuthClientRequest{}).
+		Where("id = ?", requestID).
+		UpdateColumn("notify_attempts", gorm.Expr("notify_attempts + 1")).Error; err != nil {
+		return fmt.Errorf("mark OAuth client request notify attempt: %w", err)
+	}
+	return nil
+}
+
+// MarkNotified records that the result email was accepted by the SMTP server.
+func (r *OAuthClientRequestRepository) MarkNotified(ctx context.Context, requestID int64, now time.Time) error {
+	if requestID <= 0 {
+		return fmt.Errorf("%w: request id must be positive", ErrInvalidArgument)
+	}
+	if err := r.database.WithContext(ctx).Model(&model.OAuthClientRequest{}).
+		Where("id = ?", requestID).
+		UpdateColumn("notified_at", now).Error; err != nil {
+		return fmt.Errorf("mark OAuth client request notified: %w", err)
+	}
+	return nil
 }

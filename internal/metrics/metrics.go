@@ -88,6 +88,7 @@ const (
 	SMTPSendVerifyPrefix  = "verify_" // + VerificationPurpose (register/reset_password/bind_email)
 	SMTPSendAlumni        = "alumni_result"
 	SMTPSendTicketCreated = "ticket_created"
+	SMTPSendClientRequest = "oauth_client_request_result"
 
 	// External dependency and operation names.
 	ExtTurnstile      = "turnstile"
