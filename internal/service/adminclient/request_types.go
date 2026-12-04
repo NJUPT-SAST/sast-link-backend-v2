@@ -7,6 +7,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/auth"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 )
 
 // RequestRepository persists client registration requests.
@@ -62,6 +63,18 @@ type RequestService struct {
 	// MaxPendingPerRequester caps an applicant's open requests. Zero means the
 	// default of five.
 	MaxPendingPerRequester int64
+	// Users resolves the applicant's name for the new-ticket notice. Nil names
+	// the applicant by id instead.
+	Users RequestUsers
+	// Notifier hands the new-ticket notice to the administrators who subscribed
+	// to it. Nil disables the notice (tests).
+	Notifier ticketnotify.Dispatcher
+}
+
+// RequestUsers answers the one question the new-ticket notice asks: who is
+// applying. A batch read so the shape matches the registry's other name lookups.
+type RequestUsers interface {
+	NamesByIDs(ctx context.Context, ids []int64) (map[int64]string, error)
 }
 
 const (

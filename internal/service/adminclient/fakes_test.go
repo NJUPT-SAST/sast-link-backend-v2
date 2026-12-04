@@ -10,6 +10,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/scope"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 )
 
 type fakeClients struct {
@@ -303,4 +304,27 @@ func assertKind(t *testing.T, err error, want Kind) {
 	if typed.Kind != want {
 		t.Fatalf("error kind = %q, want %q (message %q)", typed.Kind, want, typed.Message)
 	}
+}
+
+// fakeTicketNotifier captures the new-ticket notices handed off to the administrators.
+type fakeTicketNotifier struct {
+	jobs []ticketnotify.Job
+}
+
+func (f *fakeTicketNotifier) EnqueueTicketCreated(job ticketnotify.Job) bool {
+	f.jobs = append(f.jobs, job)
+	return true
+}
+
+// fakeRequestUsers answers the applicant-name lookup the notice makes.
+type fakeRequestUsers struct {
+	names map[int64]string
+	err   error
+}
+
+func (f fakeRequestUsers) NamesByIDs(_ context.Context, ids []int64) (map[int64]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.names, nil
 }

@@ -2,10 +2,12 @@ package alumnirequest
 
 import (
 	"context"
+	"log/slog"
 	"unicode/utf8"
 
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 )
 
 // pendingStudentConstraint is V011's partial unique index: one open ticket per
@@ -95,7 +97,31 @@ func (s Service) Submit(ctx context.Context, input SubmitInput) (*SubmitResult, 
 	}
 	s.auditSubmit(ctx, input, request.ID, true, 0, detail)
 
+	s.notifyTicketCreated(ctx, request)
+
 	return &SubmitResult{RequestID: request.ID}, nil
+}
+
+// notifyTicketCreated tells the subscribed administrators a ticket has landed.
+// After the insert, never inside it, and non-blocking: the submission has
+// already been accepted, and the notice is best-effort — the ticket is in the
+// queue whether or not the mail goes out.
+func (s Service) notifyTicketCreated(ctx context.Context, request *model.AlumniRequest) {
+	if s.TicketNotifier == nil {
+		return
+	}
+	submittedAt := request.CreatedAt
+	if submittedAt.IsZero() {
+		submittedAt = s.now()
+	}
+	if !s.TicketNotifier.EnqueueTicketCreated(ticketnotify.Job{
+		Kind:        ticketnotify.KindAlumniRequest,
+		Applicant:   request.Name,
+		Detail:      request.StudentID,
+		SubmittedAt: submittedAt,
+	}) {
+		slog.WarnContext(ctx, "ticket notice dropped: queue full", "request_id", request.ID)
+	}
 }
 
 // checkOccupancy refuses a submission whose identifiers are in the wrong

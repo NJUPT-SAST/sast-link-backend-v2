@@ -28,6 +28,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/badgehandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/clientrequesthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/departmenthandler"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/notificationshandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthloginhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/sessionhandler"
@@ -190,6 +191,15 @@ func run() error {
 		RequireAuth:       runtime.Auth.RequireUserAuth(),
 		RequireReadScope:  runtime.Auth.RequireDelegatedScope(badgehandler.ReadScopes...),
 		RequireWriteScope: runtime.Auth.RequireDelegatedScope(badgehandler.WriteScopes...),
+	})
+	// The new-ticket notice preference sits on the user surface — it is the
+	// subject's own setting — behind the admin role gate, because the queue the
+	// notice is about admits administrators only.
+	notificationshandler.RegisterRoutes(router, runtime.NotificationSettings, notificationshandler.Gates{
+		RequireAuth:       runtime.Auth.RequireUserAuth(),
+		RequireReadScope:  runtime.Auth.RequireDelegatedScope(notificationshandler.ReadScopes...),
+		RequireWriteScope: runtime.Auth.RequireDelegatedScope(notificationshandler.WriteScopes...),
+		RequireAdmin:      runtime.Auth.RequireRole(adminhandler.AdminRole),
 	})
 
 	slog.Info("server starting", slog.String("port", cfg.AppPort))

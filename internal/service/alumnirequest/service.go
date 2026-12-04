@@ -13,6 +13,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/metrics"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/shared"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/validate"
 )
 
@@ -32,7 +33,10 @@ type Service struct {
 	Captcha   CaptchaVerifier
 	Limiter   EndpointLimiter
 	Notifier  NotificationDispatcher
-	Clock     Clock
+	// TicketNotifier hands the new-ticket notice to the administrators who
+	// subscribed to it. Nil disables the notice (tests).
+	TicketNotifier ticketnotify.Dispatcher
+	Clock          Clock
 	// SubmitRateLimit bounds submissions per IP and per student ID. Zero disables
 	// the limiter call, which is only appropriate in tests.
 	SubmitRateLimit int

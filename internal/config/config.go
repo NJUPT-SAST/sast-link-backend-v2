@@ -340,6 +340,11 @@ type Config struct {
 	AlumniResetURL string `env:"ALUMNI_RESET_URL"`
 	// AlumniSupportEmail is the appeal channel quoted in a rejection.
 	AlumniSupportEmail string `env:"ALUMNI_SUPPORT_EMAIL" envDefault:"link@sast.fun"`
+	// TicketQueueURL is the console's 工单 page the new-ticket notice links to.
+	// Required with no default for the reason AlumniResetURL gives: it is the
+	// notice's one instruction, and a code default would point every other
+	// deployment's notices at link.sast.fun.
+	TicketQueueURL string `env:"TICKET_QUEUE_URL"`
 	// RateLimitAlumniRequestRPM and its window bound submissions per IP and per
 	// student ID. Deliberately tight: this is an anonymous write, and a legitimate
 	// applicant submits once.
@@ -842,6 +847,9 @@ func (c *Config) validateAlumniIntake() error {
 	// "邮件发送失败" on the first approved ticket.
 	case strings.TrimSpace(c.AlumniResetURL) == "":
 		return fmt.Errorf("ALUMNI_RESET_URL is required")
+	// The new-ticket notice is only useful with the queue link in it.
+	case strings.TrimSpace(c.TicketQueueURL) == "":
+		return fmt.Errorf("TICKET_QUEUE_URL is required")
 	}
 	return nil
 }

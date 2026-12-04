@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/errcode"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 )
 
 // fakeRequests is an in-memory request store with the transaction semantics the
@@ -589,5 +591,31 @@ func TestSubmitRequestRefusesControlCharactersInDescription(t *testing.T) {
 	input.Description = "two\nlines\tand a tab"
 	if _, err := service.SubmitRequest(context.Background(), input); err != nil {
 		t.Fatalf("newline and tab are allowed: error = %v", err)
+	}
+}
+
+// A stored application tells the subscribed administrators, naming the applicant
+// and the client. The applicant's name is a courtesy: a lookup that fails still
+// sends the notice, by id.
+func TestSubmitRequestHandsOffTheTicketNotice(t *testing.T) {
+	service, _, _, _, _ := newRequestHarness(t)
+	notifier := &fakeTicketNotifier{}
+	service.Notifier = notifier
+	service.Users = fakeRequestUsers{names: map[int64]string{lecturerUserID: "李四"}}
+	if _, err := service.SubmitRequest(context.Background(), validSubmission()); err != nil {
+		t.Fatalf("SubmitRequest() error = %v", err)
+	}
+	job := notifier.jobs[0]
+	if job.Kind != ticketnotify.KindClientRequest || job.Applicant != "李四" || job.Detail != "活动报名页" {
+		t.Fatalf("job = %+v, want the applicant and the client name", job)
+	}
+
+	service.Users = fakeRequestUsers{err: errors.New("db down")}
+	service.Notifier = notifier
+	if _, err := service.SubmitRequest(context.Background(), validSubmission()); err != nil {
+		t.Fatalf("SubmitRequest() with a failed name lookup error = %v", err)
+	}
+	if got := notifier.jobs[1].Applicant; got != fmt.Sprintf("用户 #%d", lecturerUserID) {
+		t.Fatalf("applicant = %q, want the id form when the name is unavailable", got)
 	}
 }
