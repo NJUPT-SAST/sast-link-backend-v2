@@ -378,7 +378,7 @@ CREATE TABLE audit_logs (
 |---|---|
 |`id`||
 |`user_id`|删除用户后保留日志|
-|`action`|操作类型：register / login / logout / change_password / reset_password / oauth_bind / oauth_unbind / update_profile / upload_avatar / admin_user_update / admin_user_delete / admin_user_restore / admin_oauth_client_create / admin_oauth_client_update / admin_oauth_client_rotate_secret / admin_oauth_client_delete / oauth_client_update / oauth_client_rotate_secret / oauth_client_delete / oauth_authorize / oauth_token / oauth_revoke / update_notification_settings|
+|`action`|操作类型：register / login / logout / change_password / reset_password / oauth_bind / oauth_unbind / update_profile / upload_avatar / admin_user_update / admin_user_delete / admin_user_restore / admin_oauth_client_create / admin_oauth_client_update / admin_oauth_client_rotate_secret / admin_oauth_client_delete / oauth_client_update / oauth_client_rotate_secret / oauth_client_delete / oauth_authorize / oauth_token / oauth_revoke / update_notification_settings / oauth_client_request_resend_notification|
 |`resource`|操作对象类型|
 |`resource_id`|操作对象 ID|
 |`detail`|JSONB 详情，各 action 结构见下文|
@@ -415,6 +415,7 @@ NULL 是有意义的取值：**没有任何 OAuth 凭证授权该操作** ——
 | 所有者面客户端操作（`oauth_client_update` / `oauth_client_rotate_secret` / `oauth_client_delete`） | 与下行的 `admin_oauth_client_*` 同形，`resource = oauth_client`，无 `admin_` 前缀以区分所有者与操作员 |
 | 客户端更新（`admin_oauth_client_update`） | `{"changed_fields": [...], "is_active": bool, "owner_user_id": 12, "revoked_tokens": 3, "admin_scope_granted": ["admin:write"], "admin_scope_revoked": true, "user_scope_granted": ["user:read"], "user_scope_revoked": true, "scopes_removed": [...]}`（能力字段按发生情况出现） |
 | 通知偏好（`update_notification_settings`） | `{"ticket_created": bool}`（不含邮箱） |
+| 工单结果邮件重发（`oauth_client_request_resend_notification`） | `{"requester_user_id": 12, "client_name": "string"}` |
 
 > **历史兼容**：dump 中现有 `audit_logs` 数据为 V1 people_link 迁移产物，detail 格式为
 > `{"source": "people_link_merge", "action_type": "migration", "migrated_at": "...", "needs_password_reset": false}`。
@@ -731,12 +732,12 @@ import，把事务交给服务层会破掉分层。
 - **列词汇**：`status ∈ {pending, approved, rejected}`、`reject_reason`、`reviewed_by/at`、`client_ip`（永不回显）、`created_at/updated_at`（复用 `update_updated_at_column`）；kind 专属结果列各自命名（`created_user_id` / `created_client_pk`）。status 用 TEXT + CHECK 还是 PG enum 沿用各表现状，不再新增只服务一张表的 enum type。
 - **状态机**：`pending → approved | rejected`，终态不可再变；重复处理 → `42204`「申请已被处理」，所有 kind 共用一个码。
 - **审批事务**：`SELECT ... FOR UPDATE` 锁工单 → kind 专属体 → 写 verdict（+ kind 专属审计行）同一事务，事务体在仓储层。双击按钮的第二个请求等锁后读到 verdict，返回 `42204`。
-- **审计**：`<kind>_request_submit` / `<kind>_request_approve` / `<kind>_request_reject`（申请人侧无 `admin_` 前缀，审批侧有），detail 共键 `reason`，kind 专属键各自追加。
+- **审计**：`<kind>_request_submit` / `<kind>_request_approve` / `<kind>_request_reject` / `<kind>_request_resend_notification`（submit 与 resend 无 `admin_` 前缀，approve/reject 有），detail 共键 `reason`，kind 专属键各自追加。
 - **保留期**：一个旋钮 `RETENTION_REQUEST_TICKET_AGE` 覆盖所有已审阅工单，自 `reviewed_at` 起算；pending 永不清。仓储按 `deleteBatch` 泛型各写一个方法，worker 的 sweep 表各加一行。
 - **配额**：per-subject 固定窗口限流（Redis 不可用时 fail-open）。
 - **控制台**：`/admin/requests/<kind>` 工单中心，kind 用路径段；队列外壳共享，详情面板与审批对话框按 kind。
 
-两种 kind 不对称的地方照实保留：校友申请人没有账号（公开入口、邮件通知、`notified_at` 积压），讲师申请人有账号（`/user` 入口、站内可见、工单随账号 CASCADE）。
+verdict 结果邮件与投递状态（`notified_at` / `notify_attempts` / `notified=false` 积压 / 手动重发端点）是两类工单共有的，投递契约同源。不对称的地方照实保留：校友申请人没有账号（公开入口、通知发往申请填写的第三方邮箱、可选 `silently_rejected` 沉默），讲师申请人有账号（`/user` 入口、站内可见、通知发往登录邮箱、工单随账号 CASCADE，没有静默驳回）。
 
 ## oauth_client_requests OAuth 客户端注册申请
 
@@ -757,12 +758,16 @@ CREATE TABLE oauth_client_requests (
     claimed_at         TIMESTAMPTZ,
     reviewed_by        BIGINT REFERENCES "user"(id) ON DELETE SET NULL,
     reviewed_at        TIMESTAMPTZ,
+    notified_at        TIMESTAMPTZ,
+    notify_attempts    INT NOT NULL DEFAULT 0,
     client_ip          TEXT NOT NULL DEFAULT '',
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- idx_oauth_client_requests_status_created (status, created_at DESC)：审批队列
 -- idx_oauth_client_requests_requester (requester_user_id, created_at DESC)：我的申请
+-- idx_oauth_client_requests_unnotified (reviewed_at) WHERE status <> 'pending'
+--   AND notified_at IS NULL：结果邮件补发扫描与 notified=false 积压（V028）
 -- trg_oauth_client_requests_updated_at → update_updated_at_column()
 ```
 
@@ -775,6 +780,12 @@ CREATE TABLE oauth_client_requests (
 **CASCADE 与 SET NULL**：申请人账号被物理清除时工单随之消失（已批准的也是——客户端保留，`owner_user_id` 置 NULL 变未认领）；客户端被删除时 `created_client_pk` 置 NULL，工单历史保留，`client_id` 读作 null。
 
 **保留期**：`DeleteExpiredOAuthClientRequests` 在 alumni 谓词（`status <> 'pending' AND reviewed_at IS NOT NULL AND reviewed_at < ?`）之外多留一类行：**已批准、third_party、尚未领取**（`claimed_at IS NULL`）——领取以工单为键，清掉它会把客户端永久留在未激活、无密钥的状态，只能删除后重新申请。公开客户端没有密钥可领，其已批准工单按时清理。
+
+**结果邮件（V028）**：批准 / 驳回提交后，后台 worker（`internal/service/adminclient/worker`）向申请人——讲师及以上、账号在本服务里活着的成员——的**登录邮箱**投递结果：批准带 `client_id`；机密客户端（third_party）尚未领取密钥时指引到「OAuth 客户端」面板「生成密钥」（明文仅一次，流程见上面的领取事务）；公开客户端（first_party）指引按申请时的回调地址接入；驳回带 `reject_reason` 与 `ALUMNI_SUPPORT_EMAIL`。邮件不含 `client_secret`。投递是尽力而为：审批响应里的 `notify_enqueued` 只回答「是否进入队列」，队列满不拖累 verdict，补发走控制台的 resend-notification 端点（审计 action `oauth_client_request_resend_notification`）。
+
+`notified_at` / `notify_attempts` 与 alumni 的[通知投递状态](#通知投递状态)同契约：计数在每次发送**之前**递增，时间戳仅在 SMTP 接受后写入。`idx_oauth_client_requests_unnotified` 部分索引只收「已处理未通知」（`status <> 'pending' AND notified_at IS NULL`）的行，同时服务两件事——重启补发扫描（`notify_attempts = 0` 且未盖时间戳的已审批行，`JOIN "user"` 取申请人 `login_email` / `name`，`LEFT JOIN oauth_clients` 取 `client_id`）与控制台 `notified=false` 积压过滤。已尝试未确认（`notify_attempts > 0` 且 `notified_at IS NULL`）的行不参与重启重排，只进控制台积压等手动补发——进程死在发送中途不能变成重复邮件。
+
+**没有 `silently_rejected`**：alumni 的静默驳回服务于「误操作工单」——申请人没有账号，一封驳回邮件只会落进一个没人期待的信箱，审核人需要「不告知」的选项。应用申请恰恰相反：申请人是讲师及以上的在册成员，verdict 在他自己的 `/user` 列表里始终可见，`reject_reason` 必填、本来就是写给申请人看的解释——不存在需要沉默的驳回。
 
 ## user_notification_settings 通知偏好（V027）
 
