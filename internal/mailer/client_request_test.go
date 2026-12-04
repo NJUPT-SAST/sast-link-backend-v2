@@ -154,3 +154,22 @@ func TestSendClientRequestResultRefusesIncompleteInputs(t *testing.T) {
 		}
 	}
 }
+
+// Both blocks carry the dark override class; see the ticket notice's test for
+// why the class and not the code box's.
+func TestClientRequestFactBlocksCarryTheDarkOverrideClass(t *testing.T) {
+	html, err := renderClientRequestResultHTML(approvedRequestData(true))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(html, `class="factbox"`) {
+		t.Fatal("the approval's fact block lacks the dark override class")
+	}
+	html, err = renderClientRequestResultHTML(rejectedRequestData())
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(html, `class="factbox"`) {
+		t.Fatal("the rejection's reason block lacks the dark override class")
+	}
+}
