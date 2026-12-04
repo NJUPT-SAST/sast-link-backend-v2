@@ -218,3 +218,22 @@ func TestReconcileReadsTheClaimState(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A reconciled approval whose client has been deleted is counted and skipped,
+// not sent: the mailer would refuse it, and the attempt is what takes the row
+// out of the next sweep.
+func TestProcessCountsAndSkipsAnApprovalWhoseClientIsGone(t *testing.T) {
+	requests := &fakeRequests{}
+	mailer := &fakeMailer{}
+	worker := adminclientworker.New(requests, mailer, "https://p", "s@x")
+	stop := run(t, worker)
+	worker.EnqueueRequestResult(adminclient.RequestNotificationJob{RequestID: 41, Recipient: "a@njupt.edu.cn", Approved: true})
+	waitFor(t, func() bool { return len(requests.sequence()) > 0 })
+	stop()
+	if got := requests.sequence(); len(got) != 1 || got[0] != "attempt" {
+		t.Fatalf("writes = %v, want one attempt and no notified", got)
+	}
+	if mailer.count() != 0 {
+		t.Fatalf("sent %d, want nothing sent for a deleted client", mailer.count())
+	}
+}

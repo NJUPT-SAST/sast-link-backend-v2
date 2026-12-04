@@ -145,6 +145,18 @@ func (w *Notifier) now() time.Time {
 // counted before the send, so a process killed mid-send leaves "tried, not
 // confirmed delivered" — the truth — instead of an untouched ticket.
 func (w *Notifier) process(ctx context.Context, job adminclient.RequestNotificationJob) {
+	if job.Approved && job.ClientID == "" {
+		// Counted, so the startup sweep stops listing a row that can never be
+		// sent: the approved client was deleted, and an approval with no client
+		// to name is nothing the applicant can act on. The console shows the
+		// attempt and the reviewer decides.
+		if err := w.markAttempt(ctx, job.RequestID); err != nil {
+			logFailure(ctx, job, "mark_attempt", err)
+		}
+		slog.ErrorContext(ctx, "registration request notification skipped: approved client deleted",
+			"operation", operationName, "stage", "client_deleted", "request_id", job.RequestID)
+		return
+	}
 	if err := w.markAttempt(ctx, job.RequestID); err != nil {
 		// Logged, not fatal: failing to count the attempt must not stop the email the
 		// applicant is waiting for.

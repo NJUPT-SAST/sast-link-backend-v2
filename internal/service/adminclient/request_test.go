@@ -733,7 +733,7 @@ func TestResendRequestNotification(t *testing.T) {
 	}
 	// The resend resolves the client's public identifier through the registry,
 	// as the listing does.
-	clients.listed = []model.OAuthClient{{ID: *requests.rows[submitted.ID].CreatedClientPK, ClientID: "approved-client-id"}}
+	clients.findResult = &model.OAuthClient{ID: *requests.rows[submitted.ID].CreatedClientPK, ClientID: "approved-client-id"}
 	before := len(notifier.jobs)
 	result, err := service.ResendRequestNotification(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID})
 	if err != nil || !result.NotifyEnqueued || len(notifier.jobs) != before+1 {
@@ -744,6 +744,23 @@ func TestResendRequestNotification(t *testing.T) {
 	}
 	if last := auditLog.entries[len(auditLog.entries)-1]; last.Action != actionResendResult || !*last.Success {
 		t.Fatalf("audit = %+v, want a successful resend row", last)
+	}
+	var resendDetail map[string]any
+	_ = json.Unmarshal(auditLog.entries[len(auditLog.entries)-1].Detail, &resendDetail)
+	if resendDetail["notify_enqueued"] != true || resendDetail["client_name"] != "活动报名页" {
+		t.Fatalf("resend detail = %v, want the outcome recorded", resendDetail)
+	}
+
+	// The approved client has since been deleted: nothing to name, nothing to
+	// send, and the reviewer is told so rather than handed a false success.
+	clients.findResult = nil
+	result, err = service.ResendRequestNotification(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID})
+	if err != nil || result.NotifyEnqueued || len(notifier.jobs) != before+1 {
+		t.Fatalf("resend after the client was deleted = %+v, err = %v, jobs = %d, want nothing queued", result, err, len(notifier.jobs))
+	}
+	_ = json.Unmarshal(auditLog.entries[len(auditLog.entries)-1].Detail, &resendDetail)
+	if resendDetail["notify_enqueued"] != false {
+		t.Fatalf("audit detail = %v, want the unqueued outcome on record", resendDetail)
 	}
 
 	// Missing request: 40404, audited.

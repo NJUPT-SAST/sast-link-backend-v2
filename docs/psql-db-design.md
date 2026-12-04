@@ -415,7 +415,7 @@ NULL 是有意义的取值：**没有任何 OAuth 凭证授权该操作** ——
 | 所有者面客户端操作（`oauth_client_update` / `oauth_client_rotate_secret` / `oauth_client_delete`） | 与下行的 `admin_oauth_client_*` 同形，`resource = oauth_client`，无 `admin_` 前缀以区分所有者与操作员 |
 | 客户端更新（`admin_oauth_client_update`） | `{"changed_fields": [...], "is_active": bool, "owner_user_id": 12, "revoked_tokens": 3, "admin_scope_granted": ["admin:write"], "admin_scope_revoked": true, "user_scope_granted": ["user:read"], "user_scope_revoked": true, "scopes_removed": [...]}`（能力字段按发生情况出现） |
 | 通知偏好（`update_notification_settings`） | `{"ticket_created": bool}`（不含邮箱） |
-| 工单结果邮件重发（`oauth_client_request_resend_notification`） | `{"requester_user_id": 12, "client_name": "string"}` |
+| 工单结果邮件重发（`oauth_client_request_resend_notification`） | `{"notify_enqueued": bool, "requester_user_id": 12, "client_name": "string"}` |
 
 > **历史兼容**：dump 中现有 `audit_logs` 数据为 V1 people_link 迁移产物，detail 格式为
 > `{"source": "people_link_merge", "action_type": "migration", "migrated_at": "...", "needs_password_reset": false}`。

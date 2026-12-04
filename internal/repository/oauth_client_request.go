@@ -407,7 +407,9 @@ func (r *OAuthClientRequestRepository) ListUnnotifiedReviewed(ctx context.Contex
 		Joins(`JOIN "user" u ON u.id = r.requester_user_id`).
 		Joins("LEFT JOIN oauth_clients c ON c.id = r.created_client_pk").
 		Where("r.status <> ? AND r.notified_at IS NULL AND r.notify_attempts = 0", model.OAuthClientRequestStatusPending).
-		Order("r.reviewed_at ASC")
+		// The id breaks ties among verdicts that share a timestamp, so the sweep
+		// walks the backlog in a fixed order.
+		Order("r.reviewed_at ASC, r.id ASC")
 	if len(excludeIDs) > 0 {
 		query = query.Where("r.id NOT IN ?", excludeIDs)
 	}

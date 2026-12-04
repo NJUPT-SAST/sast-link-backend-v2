@@ -2947,7 +2947,7 @@ POST /admin/oauth-client-requests/:id/resend-notification
 { "...同 §3.9 的形状...": "", "notify_enqueued": true }
 ```
 
-`notify_enqueued` 回答「结果邮件是否进入队列」，与 `notified_at` 的「是否送达」是两件事；队列满时为 `false`，此时应调用 §6.14.1 手动补发——审批本身已提交，不会因为一封邮件没排上队而失败。
+`notify_enqueued` 回答「结果邮件是否进入队列」，与 `notified_at` 的「是否送达」是两件事；队列满时为 `false`，此时应调用 §6.14.1 手动补发——审批本身已提交，不会因为一封邮件没排上队而失败。申请人账号已不可查、或已批准的客户端已被删除时也为 `false`，且重发同样为 `false`——前者的补救是管理员手动联系，后者已无可告知之物。
 
 **POST .../reject Request**:
 
@@ -2973,7 +2973,7 @@ POST /admin/oauth-client-requests/:id/resend-notification
 
 积压语义：列表 `notified=false` 筛出 `notified_at IS NULL` 的工单（含 pending）；配合 `notify_attempts` 可区分「从未尝试」（`notify_attempts = 0`，进程重启时由补发扫描自动重排）与「试过但未确认」（只进控制台积压，等这里的补发，避免进程死在发送中途变成重复邮件）。
 
-审计：`oauth_client_request_resend_notification`（`resource = oauth_client_request`，detail 含 `requester_user_id`、`client_name`）。
+审计：`oauth_client_request_resend_notification`（`resource = oauth_client_request`，detail 含 `notify_enqueued`、`requester_user_id`、`client_name`）。
 
 **错误码**：`40100`、`40300`、`40404`（申请不存在）、`42200`（申请尚未审批，无可发之物）、`50000`。
 
