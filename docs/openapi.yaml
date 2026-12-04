@@ -1781,6 +1781,15 @@ paths:
           description: 按状态筛选；非法取值返回 400 而非当作无筛选
           schema:
             $ref: "#/components/schemas/OAuthClientRequestStatus"
+        - name: notified
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: |
+            按结果邮件投递状态筛选。false 即 notified_at 为 null 的积压视图（含
+            pending——工单尚未审批时自然没有送达时间）；true 反之。仅接受
+            true/false，无法识别的取值返回 400 而非当作无筛选。
         - name: page
           in: query
           schema:
@@ -1848,7 +1857,9 @@ paths:
         未注销（否则 422/42200，保持待处理）→ 以申请人为所有者注册客户端 → 写审批结果。third_party 客户端创建为未激活、
         无密钥，等申请人领取；first_party 直接激活。响应是工单（201），不含 client_secret。
         双击批准第二个返回 422/42204。含 user:* 的申请只能由控制台会话批准（委派 admin token 403）。
-        委派调用需 admin:write scope。
+        委派调用需 admin:write scope。审批提交后由后台 worker 向申请人的登录邮箱投递结果邮件
+        （批准含 client_id），响应里的 notify_enqueued 表示是否成功入队，false 时用
+        resend-notification 端点补发。
       operationId: adminApproveOAuthClientRequest
       tags:
         - OAuth Client Requests
@@ -1860,7 +1871,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OAuthClientRequest"
+                $ref: "#/components/schemas/OAuthClientRequestVerdict"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1879,7 +1890,10 @@ paths:
     post:
       summary: 驳回
       deprecated: false
-      description: reason 必填（≤500 字），是申请人唯一能看到的说明。已处理的申请返回 422/42204。委派调用需 admin:write scope。
+      description: >-
+        reason 必填（≤500 字），是申请人唯一能看到的说明，也是驳回结果邮件的正文。审批提交后由后台
+        worker 向申请人的登录邮箱投递结果邮件（驳回带理由），响应里的 notify_enqueued 表示是否成功
+        入队，false 时用 resend-notification 端点补发。已处理的申请返回 422/42204。委派调用需 admin:write scope。
       operationId: adminRejectOAuthClientRequest
       tags:
         - OAuth Client Requests
@@ -1903,7 +1917,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OAuthClientRequest"
+                $ref: "#/components/schemas/OAuthClientRequestVerdict"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1914,6 +1928,61 @@ paths:
           description: 申请不存在（40404）
         "422":
           description: 申请已被处理（42204）
+        "500":
+          $ref: "#/components/responses/InternalError"
+      security:
+        - bearerAuth: []
+  /admin/oauth-client-requests/{id}/resend-notification:
+    post:
+      summary: 重发审批结果邮件
+      deprecated: false
+      description: |
+        审批（approve / reject）提交后的结果邮件走有界队列加 SMTP，两者都可能在 verdict
+        已提交之后失败；邮件是申请人「查看 client_id / 生成密钥」的指引，丢了等于审批白做，
+        所以提供手动补发。审计 action 为 oauth_client_request_resend_notification。
+
+        notified_at 已非空时也允许重发：管理员提出补发说明他掌握系统不知道的信息
+        （通常是申请人根本没收到）。工单仍为 pending 时返回 42200，没有结果可通知。
+        本工单没有静默驳回：申请人在自己的 /user 列表里看得到 verdict，不存在需要
+        沉默的场景。
+      operationId: adminResendOAuthClientRequestNotification
+      tags:
+        - OAuth Client Requests
+      parameters:
+        - $ref: "#/components/parameters/OAuthClientRequestId"
+      responses:
+        "200":
+          description: 已重新入队
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StandardEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AlumniNotifyResult"
+          headers: {}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+          description: 未认证（401xx）
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: 无权限（403xx）
+        "404":
+          description: 申请不存在（40404）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+          headers: {}
+        "422":
+          description: 申请尚未审批，无结果可通知（42200）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+          headers: {}
         "500":
           $ref: "#/components/responses/InternalError"
       security:
@@ -5266,6 +5335,21 @@ components:
           type: string
           format: date-time
           nullable: true
+        notified_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            审批结果邮件确认送达的时间（SMTP 接受后盖成）。null 表示尚未送达——pending
+            工单也恒为 null；非 pending 的 null 配合列表 notified=false 就是「已处理但未
+            通知」的积压视图。
+        notify_attempts:
+          type: integer
+          minimum: 0
+          description: |
+            投递尝试次数，在每次发信之前递增。进程在发信中途被杀时它已增而
+            notified_at 仍为 null，读作「试过但未确认」——这正是真实状态；
+            事后才递增会丢掉尝试痕迹。
         created_at:
           type: string
           format: date-time
@@ -5292,6 +5376,21 @@ components:
           type: integer
         page_size:
           type: integer
+    OAuthClientRequestVerdict:
+      type: object
+      description: 审批（批准 / 驳回）响应：工单字段在顶层，另加结果邮件的入队标记
+      allOf:
+        - $ref: "#/components/schemas/OAuthClientRequest"
+        - type: object
+          required:
+            - notify_enqueued
+          properties:
+            notify_enqueued:
+              type: boolean
+              description: |
+                结果邮件是否进入队列，与 notified_at 的「是否送达」是两件事。队列满时为
+                false，此时应调用重发端点补发；审批本身已提交，不会因为一封邮件没排上队
+                而失败。
     OAuthGrant:
       type: object
       description: 用户授权过的应用（GET /oauth/grants 的一项）
