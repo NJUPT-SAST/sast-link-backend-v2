@@ -1220,6 +1220,58 @@ POST   /user/oauth-client-requests/:id/claim
 
 ---
 
+### 3.10 通知偏好（管理员订阅新工单邮件）
+
+```
+GET /user/notification-settings
+PUT /user/notification-settings
+```
+
+**Headers**: `Authorization: Bearer <access_token>`（仅 `admin` 角色），委派调用需 `user:read`（查）或 `user:write`（改）scope
+
+**说明**：
+
+- 管理员可订阅「新工单落库」邮件提醒：校友建号申请（§6.13）与应用注册申请（§6.14）提交落库后，后台 worker 把工单摘要投递给所有已订阅的管理员。工单队列本身 admin-only，所以偏好也只对 `admin` 开放，其他角色 `403`/`40300`。
+- 偏好存于 V028 表 `user_notification_settings`，**行的存在即开关**：`ticket_created=false` 直接删除偏好行（`email` 被忽略），再开启时重新写入，不会残留过期邮箱。
+- 接收邮箱只能是本账号已证明能收信的地址——登录邮箱或已绑定的 `other_mail` 身份，`GET` 的 `eligible_emails` 逐条列出，因此无需再走一遍邮箱验证。比较前做大小写与首尾空白折叠，存储按 `eligible_emails` 里的写法保存。
+- 发送时才解析收件人（`JOIN "user"`，仅取 `role = 'admin' AND state <> 'is_deleted'`）：已降级或已注销的账号即使残留偏好行也收不到。
+- 提醒邮件只含工单 kind（校友建号 / 应用申请）、申请人姓名、学号或客户端名、提交时间（北京时间）与工单队列链接（`TICKET_QUEUE_URL`），不含其他联系方式。
+- 提醒是**尽力而为**：非阻塞入队，无投递状态、无重发、无手动补发——工单本身已在队列里，控制台下次打开就能看到，申请人不会等这封邮件。
+- 审计：`update_notification_settings`（`resource = user_notification_setting`），detail 只含 `ticket_created`，**不记录邮箱**。
+
+**GET /user/notification-settings Response** `200`:
+
+```json
+{
+  "ticket_created": true,
+  "email": "ops@sast.fun",
+  "eligible_emails": ["ops@sast.fun", "ops@qq.com"]
+}
+```
+
+- 未订阅时 `ticket_created: false` 且 `email: ""`；`eligible_emails` 恒为数组（可为空），登录邮箱在前、`other_mail` 在后。
+
+**PUT /user/notification-settings Request**:
+
+```json
+{ "ticket_created": true, "email": "ops@sast.fun" }
+```
+
+`ticket_created` 必填，缺失或非布尔按 `400`/`40000` 处理——缺省不得被读作关闭。
+
+**Response** `200`：与 `GET` 相同的形状（更新后的偏好）。
+
+**错误码**：
+
+| 业务码 | HTTP | 场景 |
+|--------|------|------|
+| `40000` | 400 | `ticket_created` 缺失或类型错误、未知字段；`ticket_created=true` 时 `email` 不在 `eligible_emails` 内（「接收邮箱必须是本账号的登录邮箱或已绑定的邮箱」） |
+| `40300` | 403 | 非 `admin` 角色 |
+| `40100` | 401 | 未认证 |
+| `50000` | 500 | 读写偏好或写审计失败（存储故障） |
+
+---
+
 ## 4. 第三方账号绑定（Identities）
 
 ### 4.1 获取绑定列表
@@ -2614,7 +2666,7 @@ GET /admin/stats
 
 `recover` 的审批是比开新号更敏感的动作：它把一个能收重置验证码的邮箱绑到现役账号上。控制台必须以高危操作呈现（展示目标账号现有资料与绑定，确认后放行）；已有的第三方绑定一概不动（解绑永远需要密码），每账号绑定上限与 §6.2.1 相同。
 
-审批通过与驳回都会自动发邮件通知校友（驳回可带 `silent` 静默跳过，见 §6.13.5）。通知发往**申请中填写的第三方邮箱**，不是 `login_email`——后者正是那个已停用的学生邮箱，发过去等于不发。
+审批通过与驳回都会自动发邮件通知校友（驳回可带 `silent` 静默跳过，见 §6.13.5）。通知发往**申请中填写的第三方邮箱**，不是 `login_email`——后者正是那个已停用的学生邮箱，发过去等于不发。这是申请人侧的结果通知；另有管理员侧的新工单提醒——工单落库后会通知已订阅新工单邮件的管理员（订阅见 §3.10），入队失败不影响提交响应。
 
 #### 6.13.1 提交建号申请（免登录）
 
@@ -2874,6 +2926,7 @@ POST /admin/oauth-client-requests/:id/reject
 - 双击批准：第二个请求等锁后读到已处理，返回 `422`/`42204`，不会重复注册。
 - 含 `user:*` 的申请只能由控制台会话批准（委派 admin token 返回 `403`）——与「能力 scope 只能由控制台授予」同一条规则。
 - 驳回 `reason` 必填（≤500 字），是申请人唯一能看到的说明。
+- 工单落库（§3.9 提交成功）后会通知已订阅新工单邮件的管理员（见 §3.10）；通知是提交之后的尽力而为动作，不影响提交响应。
 - 审计：`admin_oauth_client_request_approve` / `admin_oauth_client_request_reject`（`resource = oauth_client_request`，detail 含 `requester_user_id`、`scopes`、驳回 `reason`），批准另写一条 `admin_oauth_client_create`（detail `via: "request"`、`request_id`、`owner_user_id`）。
 
 **Response** `200`（列表）:
