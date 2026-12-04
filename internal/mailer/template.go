@@ -351,7 +351,7 @@ const clientRequestResultContentTemplate = `{{define "content"}}
               <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">{{.Name}} 你好，你申请的客户端「<strong class="text-main" style="color:#0a0a0a;">{{.ClientName}}</strong>」已通过审核并完成注册。</p>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0;">
                 <tr>
-                  <td align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.8;padding:16px 20px;">Client ID：<strong class="text-main" style="color:#0a0a0a;">{{.ClientID}}</strong><br>类型：{{if .Confidential}}机密客户端{{else}}公开客户端（无密钥，以 PKCE 验证）{{end}}</td>
+                  <td class="factbox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.8;padding:16px 20px;">Client ID：<strong class="text-main" style="color:#0a0a0a;">{{.ClientID}}</strong><br>类型：{{if .Confidential}}机密客户端{{else}}公开客户端（无密钥，以 PKCE 验证）{{end}}</td>
                 </tr>
               </table>
   {{- if .SecretPending}}
@@ -371,7 +371,7 @@ const clientRequestResultContentTemplate = `{{define "content"}}
               <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">{{.Name}} 你好，你为「<strong class="text-main" style="color:#0a0a0a;">{{.ClientName}}</strong>」提交的 SAST Link 应用申请未通过。</p>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0;">
                 <tr>
-                  <td class="codebox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.7;padding:16px 20px;">{{.RejectReason}}</td>
+                  <td class="factbox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.7;padding:16px 20px;">{{.RejectReason}}</td>
                 </tr>
               </table>
               <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">你可以修改后重新申请。如有疑问，请联系 {{.SupportEmail}}。</p>
