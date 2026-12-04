@@ -316,15 +316,29 @@ func (f *fakeTicketNotifier) EnqueueTicketCreated(job ticketnotify.Job) bool {
 	return true
 }
 
-// fakeRequestUsers answers the applicant-name lookup the notice makes.
+// fakeRequestUsers answers the applicant lookup the notices make.
 type fakeRequestUsers struct {
-	names map[int64]string
-	err   error
+	contacts map[int64]repository.UserContact
+	err      error
 }
 
-func (f fakeRequestUsers) NamesByIDs(_ context.Context, ids []int64) (map[int64]string, error) {
+func (f fakeRequestUsers) ContactsByIDs(_ context.Context, ids []int64) (map[int64]repository.UserContact, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	return f.names, nil
+	return f.contacts, nil
+}
+
+// fakeResultNotifier captures the verdict emails handed to the worker.
+type fakeResultNotifier struct {
+	full bool
+	jobs []RequestNotificationJob
+}
+
+func (f *fakeResultNotifier) EnqueueRequestResult(job RequestNotificationJob) bool {
+	if f.full {
+		return false
+	}
+	f.jobs = append(f.jobs, job)
+	return true
 }

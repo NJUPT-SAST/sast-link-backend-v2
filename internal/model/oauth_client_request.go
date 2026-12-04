@@ -48,6 +48,13 @@ type OAuthClientRequest struct {
 	ClaimedAt  *time.Time
 	ReviewedBy *int64
 	ReviewedAt *time.Time
+	// NotifiedAt is when the SMTP server accepted the result email (V028); NULL
+	// until then, including for a pending request. The console's backlog filter
+	// and the restart requeue sweep both read it.
+	NotifiedAt *time.Time
+	// NotifyAttempts counts sends attempted, incremented before each one so a
+	// process killed mid-send leaves the attempt on record.
+	NotifyAttempts int
 	// ClientIP is kept for abuse tracing and rate-limit forensics and is never
 	// returned in a response.
 	ClientIP  string `gorm:"column:client_ip"`

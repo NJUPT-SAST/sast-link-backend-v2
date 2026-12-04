@@ -65,10 +65,33 @@ type ticketCreatedData struct {
 	QueueURL    string
 }
 
+// clientRequestResultData is the registration-request verdict email.
+//
+// No secret field, deliberately: the applicant generates the confidential
+// client's secret at the owner panel, and the mail only points there.
+type clientRequestResultData struct {
+	layoutData
+	Name       string
+	ClientName string
+	// Confidential selects the credential-model line of the fact block.
+	Confidential bool
+	Approved     bool
+	// ClientID is read on an approval only.
+	ClientID string
+	// SecretPending is an approval of a confidential client whose secret is still
+	// to be generated: the instruction becomes the one-time generation.
+	SecretPending bool
+	// RejectReason is read on a rejection only.
+	RejectReason string
+	PanelURL     string
+	SupportEmail string
+}
+
 var (
 	verificationTemplate  = mustComposeTemplate("verification", verificationContentTemplate)
 	alumniResultTemplate  = mustComposeTemplate("alumni_result", alumniResultContentTemplate)
 	ticketCreatedTemplate = mustComposeTemplate("ticket_created", ticketCreatedContentTemplate)
+	clientRequestTemplate = mustComposeTemplate("oauth_client_request_result", clientRequestResultContentTemplate)
 )
 
 // mustComposeTemplate builds one email from the shared layout plus its content
@@ -121,6 +144,36 @@ func renderTicketCreatedText(data ticketCreatedData) string {
 
 func renderTicketCreatedHTML(data ticketCreatedData) (string, error) {
 	return renderTemplate(ticketCreatedTemplate, data, "ticket created")
+}
+
+// renderClientRequestResultText is the plain-text alternative, carrying the same
+// three branches as the HTML: secret to generate, public client approved,
+// rejection.
+func renderClientRequestResultText(data clientRequestResultData) string {
+	if !data.Approved {
+		return fmt.Sprintf(
+			"%s 你好，你为「%s」提交的 SAST Link 应用申请未通过。\n\n原因：%s\n\n"+
+				"你可以修改后重新申请。如有疑问，请联系 %s。",
+			data.Name, data.ClientName, data.RejectReason, data.SupportEmail)
+	}
+	kind := "公开客户端（无密钥，以 PKCE 验证）"
+	if data.Confidential {
+		kind = "机密客户端"
+	}
+	if data.SecretPending {
+		return fmt.Sprintf(
+			"%s 你好，你申请的客户端「%s」已通过审核并完成注册。\n\nClient ID：%s（%s）\n\n"+
+				"密钥尚未生成：请前往 %s 在「OAuth 客户端」中点击「生成密钥」，明文只显示一次。",
+			data.Name, data.ClientName, data.ClientID, kind, data.PanelURL)
+	}
+	return fmt.Sprintf(
+		"%s 你好，你申请的客户端「%s」已通过审核并完成注册。\n\nClient ID：%s（%s）\n\n"+
+			"请按申请时填写的回调地址接入；客户端可在 %s 的「OAuth 客户端」中管理。",
+		data.Name, data.ClientName, data.ClientID, kind, data.PanelURL)
+}
+
+func renderClientRequestResultHTML(data clientRequestResultData) (string, error) {
+	return renderTemplate(clientRequestTemplate, data, "client request result")
 }
 
 func renderTemplate(tmpl *template.Template, data any, label string) (string, error) {
@@ -288,4 +341,39 @@ const ticketCreatedContentTemplate = `{{define "content"}}
               </table>
               <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">若按钮无法点击，请复制此链接到浏览器打开：{{.QueueURL}}</p>
               <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">不想再收到此邮件，可在「设置 → 通知」中关闭。</p>
+{{end}}`
+
+// clientRequestResultContentTemplate carries both verdicts; the approval branch
+// splits again on SecretPending, because a confidential client whose secret is
+// still to be generated has one instruction and a public client has another.
+const clientRequestResultContentTemplate = `{{define "content"}}
+{{- if .Approved}}
+              <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">{{.Name}} 你好，你申请的客户端「<strong class="text-main" style="color:#0a0a0a;">{{.ClientName}}</strong>」已通过审核并完成注册。</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0;">
+                <tr>
+                  <td align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.8;padding:16px 20px;">Client ID：<strong class="text-main" style="color:#0a0a0a;">{{.ClientID}}</strong><br>类型：{{if .Confidential}}机密客户端{{else}}公开客户端（无密钥，以 PKCE 验证）{{end}}</td>
+                </tr>
+              </table>
+  {{- if .SecretPending}}
+              <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">密钥尚未生成：请点击下面的按钮，在「OAuth 客户端」中点击<strong class="text-main" style="color:#0a0a0a;">「生成密钥」</strong>。明文只显示一次，请妥善保存。</p>
+  {{- else}}
+              <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">请按申请时填写的回调地址接入；客户端可在「OAuth 客户端」中随时管理。</p>
+  {{- end}}
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:26px 0 24px;">
+                <tr>
+                  <td class="actionbtn" align="center" valign="middle" style="background:#0a0a0a;border:1px solid #0a0a0a;">
+                    <a href="{{.PanelURL}}" style="display:inline-block;padding:13px 28px;font-size:15px;font-weight:600;line-height:1.2;color:#ffffff;text-decoration:none;">打开 OAuth 客户端</a>
+                  </td>
+                </tr>
+              </table>
+              <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">若按钮无法点击，请复制此链接到浏览器打开：{{.PanelURL}}</p>
+{{- else}}
+              <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">{{.Name}} 你好，你为「<strong class="text-main" style="color:#0a0a0a;">{{.ClientName}}</strong>」提交的 SAST Link 应用申请未通过。</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0;">
+                <tr>
+                  <td class="codebox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.7;padding:16px 20px;">{{.RejectReason}}</td>
+                </tr>
+              </table>
+              <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">你可以修改后重新申请。如有疑问，请联系 {{.SupportEmail}}。</p>
+{{- end}}
 {{end}}`

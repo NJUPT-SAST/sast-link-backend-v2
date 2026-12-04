@@ -725,3 +725,36 @@ func (r *UserRepository) NamesByIDs(ctx context.Context, ids []int64) (map[int64
 	}
 	return names, nil
 }
+
+// UserContact is what a notification addressed to an account needs: the login
+// mailbox, which is the address an in-app applicant is told their verdict at,
+// and the name the greeting uses.
+type UserContact struct {
+	LoginEmail string
+	Name       string
+}
+
+// ContactsByIDs returns the login email and display name for the given user ids;
+// missing ids are simply absent from the map (deleted rows, never-written ids).
+func (r *UserRepository) ContactsByIDs(ctx context.Context, ids []int64) (map[int64]UserContact, error) {
+	contacts := make(map[int64]UserContact, len(ids))
+	if len(ids) == 0 {
+		return contacts, nil
+	}
+	rows := make([]struct {
+		ID         int64
+		LoginEmail string
+		Name       string
+	}, 0, len(ids))
+	if err := r.database.WithContext(ctx).
+		Model(&model.User{}).
+		Select("id", "login_email", "name").
+		Where("id IN ?", ids).
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("load user contacts: %w", err)
+	}
+	for _, row := range rows {
+		contacts[row.ID] = UserContact{LoginEmail: row.LoginEmail, Name: row.Name}
+	}
+	return contacts, nil
+}

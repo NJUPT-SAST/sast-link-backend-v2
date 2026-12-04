@@ -275,3 +275,124 @@ func TestOAuthClientRequestsCascadeWithTheApplicant(t *testing.T) {
 		t.Fatalf("the client did not survive its applicant's purge: %v", err)
 	}
 }
+
+// The verdict email's delivery state follows the alumni contract: the attempt
+// counter moves before the send, the timestamp after, and the restart sweep
+// lists only rows that were never attempted — with the applicant's login email
+// and the client's public identifier read from the rows around the request.
+func TestOAuthClientRequestNotifyState(t *testing.T) {
+	database := setupDatabase(t)
+	requests := repository.NewOAuthClientRequest(database)
+	clients := repository.NewOAuthClient(database)
+	users := repository.NewUser(database)
+	ctx := context.Background()
+
+	applicant := createUserWithProfile(t, users, "notify@njupt.edu.cn")
+	if err := database.Model(&model.User{}).Where("id = ?", applicant.ID).Update("role", model.UserRoleLecturer).Error; err != nil {
+		t.Fatalf("promote applicant: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	newRequest := func(name string) *model.OAuthClientRequest {
+		row := &model.OAuthClientRequest{
+			RequesterID: applicant.ID, ClientName: name, ClientType: model.ClientTypeThirdParty,
+			RedirectURIs: model.StringArray{"https://events.example.test/cb"},
+			GrantTypes:   model.StringArray{"authorization_code"}, Scopes: model.StringArray{"openid"},
+			Status: model.OAuthClientRequestStatusPending,
+		}
+		if err := requests.Create(ctx, row); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		return row
+	}
+
+	// A pending request is never a backlog candidate, whatever its counters say.
+	pending := newRequest("pending")
+	notified := false
+	rows, total, err := requests.List(ctx, repository.OAuthClientRequestFilter{Notified: &notified, Limit: 10})
+	if err != nil || total != 1 || len(rows) != 1 {
+		t.Fatalf("List(notified=false) = %d rows (%v), want the pending request counted as un-notified", total, err)
+	}
+
+	// --- an approved, unclaimed confidential request ---
+	approved := newRequest("approved")
+	approvedClient := approvedClientRow(applicant.ID)
+	if err = clients.Create(ctx, approvedClient); err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	if _, err = requests.ApproveRequest(ctx, repository.ApproveRequestParams{
+		RequestID: approved.ID, ReviewerID: 1, Now: now, Client: approvedClient, OwnerRoles: []model.UserRole{model.UserRoleLecturer},
+	}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	// --- a rejected request ---
+	rejected := newRequest("rejected")
+	if _, err = requests.RejectRequest(ctx, rejected.ID, 1, "请修正回调地址", now); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+
+	// Both reviewed rows are backlog candidates, oldest review first, with the
+	// join columns filled in.
+	backlog, err := requests.ListUnnotifiedReviewed(ctx, 10, nil)
+	if err != nil {
+		t.Fatalf("ListUnnotifiedReviewed: %v", err)
+	}
+	if len(backlog) != 2 || backlog[0].ID != approved.ID || backlog[1].ID != rejected.ID {
+		t.Fatalf("backlog = %+v, want the two reviewed rows in review order", ids(backlog))
+	}
+	first := backlog[0]
+	if first.LoginEmail != "notify@njupt.edu.cn" || first.Name != applicant.Name || first.ClientID == nil || *first.ClientID != approvedClient.ClientID ||
+		first.ClientType != model.ClientTypeThirdParty || first.CreatedClientPK == nil || *first.CreatedClientPK != approvedClient.ID || first.ClaimedAt != nil {
+		t.Fatalf("approved backlog row = %+v, want the applicant and client joined", first)
+	}
+	if second := backlog[1]; second.RejectReason != "请修正回调地址" || second.Status != model.OAuthClientRequestStatusRejected || second.ClientID != nil {
+		t.Fatalf("rejected backlog row = %+v", second)
+	}
+	// The exclusion lets a re-queuing process walk past what it already queued.
+	backlog, err = requests.ListUnnotifiedReviewed(ctx, 10, []int64{approved.ID})
+	if err != nil || len(backlog) != 1 || backlog[0].ID != rejected.ID {
+		t.Fatalf("backlog excluding the approved row = %+v (%v)", ids(backlog), err)
+	}
+
+	// An attempted-but-unconfirmed send leaves the sweep: it is the console's to
+	// resend, never a duplicate email.
+	if err = requests.MarkNotifyAttempt(ctx, approved.ID); err != nil {
+		t.Fatalf("MarkNotifyAttempt: %v", err)
+	}
+	var stored model.OAuthClientRequest
+	if err = database.Where("id = ?", approved.ID).Take(&stored).Error; err != nil || stored.NotifyAttempts != 1 || stored.NotifiedAt != nil {
+		t.Fatalf("after one attempt: attempts = %d notified_at = %v (%v), want 1 and NULL", stored.NotifyAttempts, stored.NotifiedAt, err)
+	}
+	backlog, err = requests.ListUnnotifiedReviewed(ctx, 10, nil)
+	if err != nil || len(backlog) != 1 || backlog[0].ID != rejected.ID {
+		t.Fatalf("backlog after an attempt = %+v (%v), want only the untouched row", ids(backlog), err)
+	}
+
+	// A confirmed send stamps the time and closes the notified=false backlog.
+	if err = requests.MarkNotified(ctx, rejected.ID, now); err != nil {
+		t.Fatalf("MarkNotified: %v", err)
+	}
+	notified = false
+	_, total, err = requests.List(ctx, repository.OAuthClientRequestFilter{Notified: &notified, Limit: 10})
+	if err != nil || total != 2 {
+		t.Fatalf("un-notified total = %d (%v), want pending and the attempted approval", total, err)
+	}
+	notified = true
+	rows, total, err = requests.List(ctx, repository.OAuthClientRequestFilter{Notified: &notified, Limit: 10})
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != rejected.ID || rows[0].NotifiedAt == nil {
+		t.Fatalf("notified rows = %+v total = %d (%v), want the rejected request", ids(rows), total, err)
+	}
+	_ = pending
+}
+
+func ids[T any](rows []T) []int64 {
+	out := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		switch v := any(row).(type) {
+		case repository.UnnotifiedRequest:
+			out = append(out, v.ID)
+		case model.OAuthClientRequest:
+			out = append(out, v.ID)
+		}
+	}
+	return out
+}

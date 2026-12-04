@@ -19,23 +19,27 @@ import (
 )
 
 type fakeRequestService struct {
-	submitResult  *adminclient.Request
-	submitInput   adminclient.SubmitRequestInput
-	submitErr     error
-	claimResult   *adminclient.ClaimResult
-	claimInput    adminclient.ClaimRequestInput
-	claimErr      error
-	approveResult *adminclient.ApproveResult
-	approveInput  adminclient.ReviewRequestInput
-	approveErr    error
-	rejectResult  *adminclient.Request
-	rejectInput   adminclient.ReviewRequestInput
-	rejectErr     error
-	listFilter    adminclient.RequestQueueFilter
-	listResult    *adminclient.RequestPage
-	getID         int64
-	getOwnedID    int64
-	getOwnedUser  int64
+	submitResult   *adminclient.Request
+	submitInput    adminclient.SubmitRequestInput
+	submitErr      error
+	claimResult    *adminclient.ClaimResult
+	claimInput     adminclient.ClaimRequestInput
+	claimErr       error
+	approveResult  *adminclient.ApproveResult
+	approveInput   adminclient.ReviewRequestInput
+	approveErr     error
+	rejectResult   *adminclient.Request
+	rejectEnqueued bool
+	rejectInput    adminclient.ReviewRequestInput
+	rejectErr      error
+	resendResult   *adminclient.ReviewResult
+	resendInput    adminclient.ReviewRequestInput
+	resendErr      error
+	listFilter     adminclient.RequestQueueFilter
+	listResult     *adminclient.RequestPage
+	getID          int64
+	getOwnedID     int64
+	getOwnedUser   int64
 }
 
 func (f *fakeRequestService) SubmitRequest(_ context.Context, input adminclient.SubmitRequestInput) (*adminclient.Request, error) {
@@ -94,15 +98,27 @@ func (f *fakeRequestService) ApproveRequest(_ context.Context, input adminclient
 	return &adminclient.ApproveResult{Request: adminclient.Request{ID: input.RequestID, Status: model.OAuthClientRequestStatusApproved, ClientType: model.ClientTypeThirdParty, SecretPending: true}}, nil
 }
 
-func (f *fakeRequestService) RejectRequest(_ context.Context, input adminclient.ReviewRequestInput) (*adminclient.Request, error) {
+func (f *fakeRequestService) RejectRequest(_ context.Context, input adminclient.ReviewRequestInput) (*adminclient.RejectResult, error) {
 	f.rejectInput = input
 	if f.rejectErr != nil {
 		return nil, f.rejectErr
 	}
+	rejected := &adminclient.Request{ID: input.RequestID, Status: model.OAuthClientRequestStatusRejected, RejectReason: input.RejectReason}
 	if f.rejectResult != nil {
-		return f.rejectResult, nil
+		rejected = f.rejectResult
 	}
-	return &adminclient.Request{ID: input.RequestID, Status: model.OAuthClientRequestStatusRejected, RejectReason: input.RejectReason}, nil
+	return &adminclient.RejectResult{Request: *rejected, NotifyEnqueued: f.rejectEnqueued}, nil
+}
+
+func (f *fakeRequestService) ResendRequestNotification(_ context.Context, input adminclient.ReviewRequestInput) (*adminclient.ReviewResult, error) {
+	f.resendInput = input
+	if f.resendErr != nil {
+		return nil, f.resendErr
+	}
+	if f.resendResult != nil {
+		return f.resendResult, nil
+	}
+	return &adminclient.ReviewResult{NotifyEnqueued: true}, nil
 }
 
 func newRouter(t *testing.T, service RequestService, role string) *gin.Engine {
@@ -302,5 +318,64 @@ func TestApplicantReadsAreScopedToThePrincipal(t *testing.T) {
 	recorder = do(t, router, http.MethodGet, "/user/oauth-client-requests/7", "")
 	if recorder.Code != http.StatusOK || service.getOwnedID != 7 || service.getOwnedUser != 42 {
 		t.Fatalf("get: status = %d id/user = %d/%d", recorder.Code, service.getOwnedID, service.getOwnedUser)
+	}
+}
+
+// Both verdicts report whether the applicant's email made it into the queue,
+// next to the request's own fields, which stay at the top level.
+func TestVerdictsCarryNotifyEnqueued(t *testing.T) {
+	service := &fakeRequestService{rejectEnqueued: true}
+	service.approveResult = &adminclient.ApproveResult{
+		Request:        adminclient.Request{ID: 5, Status: model.OAuthClientRequestStatusApproved},
+		NotifyEnqueued: true,
+	}
+	router := newRouter(t, service, "admin")
+
+	recorder := do(t, router, http.MethodPost, "/admin/oauth-client-requests/5/approve", "")
+	if body := recorder.Body.String(); recorder.Code != http.StatusCreated || !strings.Contains(body, `"notify_enqueued":true`) || !strings.Contains(body, `"status":"approved"`) {
+		t.Fatalf("approve: status = %d body = %s", recorder.Code, body)
+	}
+	recorder = do(t, router, http.MethodPost, "/admin/oauth-client-requests/5/reject", `{"reject_reason":"改用 https"}`)
+	if body := recorder.Body.String(); recorder.Code != http.StatusOK || !strings.Contains(body, `"notify_enqueued":true`) || !strings.Contains(body, `"reject_reason":"改用 https"`) {
+		t.Fatalf("reject: status = %d body = %s", recorder.Code, body)
+	}
+}
+
+func TestResendNotificationCarriesTheReviewerAndTheOutcome(t *testing.T) {
+	service := &fakeRequestService{}
+	router := newRouter(t, service, "admin")
+
+	recorder := do(t, router, http.MethodPost, "/admin/oauth-client-requests/7/resend-notification", "")
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"notify_enqueued":true`) {
+		t.Fatalf("resend: status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+	if service.resendInput.RequestID != 7 || service.resendInput.AdminUserID != 42 || service.resendInput.ActorClientID != "console" {
+		t.Fatalf("resend input = %+v, want the reviewer and the request", service.resendInput)
+	}
+	// A pending request has nothing to send: 422/42200.
+	service.resendErr = &adminclient.Error{Kind: adminclient.KindStateConflict, Code: errcode.CodeValidationFailed, Message: adminclient.ErrRequestNotReviewed.Message}
+	recorder = do(t, router, http.MethodPost, "/admin/oauth-client-requests/7/resend-notification", "")
+	if recorder.Code != http.StatusUnprocessableEntity || decode(t, recorder).Code != errcode.CodeValidationFailed {
+		t.Fatalf("resend of a pending request: status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// The backlog filter is tri-state like the alumni queue's: absent, true, false,
+// and a typo is a 400 rather than a silent "no filter".
+func TestAdminQueueParsesTheNotifiedFilter(t *testing.T) {
+	service := &fakeRequestService{}
+	router := newRouter(t, service, "admin")
+
+	recorder := do(t, router, http.MethodGet, "/admin/oauth-client-requests?notified=false", "")
+	if recorder.Code != http.StatusOK || service.listFilter.Notified == nil || *service.listFilter.Notified {
+		t.Fatalf("notified=false: status = %d filter = %+v", recorder.Code, service.listFilter)
+	}
+	recorder = do(t, router, http.MethodGet, "/admin/oauth-client-requests", "")
+	if recorder.Code != http.StatusOK || service.listFilter.Notified != nil {
+		t.Fatalf("absent: status = %d filter = %+v, want no filter", recorder.Code, service.listFilter)
+	}
+	recorder = do(t, router, http.MethodGet, "/admin/oauth-client-requests?notified=flase", "")
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("misspelt notified: status = %d, want 400", recorder.Code)
 	}
 }

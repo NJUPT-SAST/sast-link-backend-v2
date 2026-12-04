@@ -345,6 +345,10 @@ type Config struct {
 	// notice's one instruction, and a code default would point every other
 	// deployment's notices at link.sast.fun.
 	TicketQueueURL string `env:"TICKET_QUEUE_URL"`
+	// OAUTHClientPanelURL is the owner panel a registration request's verdict
+	// email sends the applicant to: the one place they can generate the secret
+	// and manage the client. Required with no default, for the same reason.
+	OAUTHClientPanelURL string `env:"OAUTH_CLIENT_PANEL_URL"`
 	// RateLimitAlumniRequestRPM and its window bound submissions per IP and per
 	// student ID. Deliberately tight: this is an anonymous write, and a legitimate
 	// applicant submits once.
@@ -850,6 +854,10 @@ func (c *Config) validateAlumniIntake() error {
 	// The new-ticket notice is only useful with the queue link in it.
 	case strings.TrimSpace(c.TicketQueueURL) == "":
 		return fmt.Errorf("TICKET_QUEUE_URL is required")
+	// A registration request's verdict email has the panel link as its one
+	// instruction.
+	case strings.TrimSpace(c.OAUTHClientPanelURL) == "":
+		return fmt.Errorf("OAUTH_CLIENT_PANEL_URL is required")
 	}
 	return nil
 }

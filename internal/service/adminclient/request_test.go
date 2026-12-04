@@ -428,8 +428,8 @@ func TestRejectRequestRequiresAReasonAndIsOneShot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RejectRequest() error = %v", err)
 	}
-	if rejected.Status != model.OAuthClientRequestStatusRejected || rejected.RejectReason != "回调地址不是 https" {
-		t.Fatalf("rejected = %+v, want the trimmed reason", rejected)
+	if rejected.Request.Status != model.OAuthClientRequestStatusRejected || rejected.Request.RejectReason != "回调地址不是 https" {
+		t.Fatalf("rejected = %+v, want the trimmed reason", rejected.Request)
 	}
 	if _, err := service.RejectRequest(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID, RejectReason: "again"}); !errors.Is(err, ErrRequestReviewed) {
 		t.Fatalf("second rejection: error = %v, want ErrRequestReviewed", err)
@@ -601,7 +601,7 @@ func TestSubmitRequestHandsOffTheTicketNotice(t *testing.T) {
 	service, _, _, _, _ := newRequestHarness(t)
 	notifier := &fakeTicketNotifier{}
 	service.Notifier = notifier
-	service.Users = fakeRequestUsers{names: map[int64]string{lecturerUserID: "李四"}}
+	service.Users = fakeRequestUsers{contacts: map[int64]repository.UserContact{lecturerUserID: {LoginEmail: "lecturer@njupt.edu.cn", Name: "李四"}}}
 	if _, err := service.SubmitRequest(context.Background(), validSubmission()); err != nil {
 		t.Fatalf("SubmitRequest() error = %v", err)
 	}
@@ -617,5 +617,137 @@ func TestSubmitRequestHandsOffTheTicketNotice(t *testing.T) {
 	}
 	if got := notifier.jobs[1].Applicant; got != fmt.Sprintf("用户 #%d", lecturerUserID) {
 		t.Fatalf("applicant = %q, want the id form when the name is unavailable", got)
+	}
+}
+
+// The verdict email is queued after the verdict commits, addressed to the
+// applicant's login email and carrying what the approval produced.
+func TestApproveRequestQueuesTheVerdictEmail(t *testing.T) {
+	service, requests, clients, _, _ := newRequestHarness(t)
+	requests.users[lecturerUserID] = model.User{Role: model.UserRoleLecturer}
+	clients.listed = []model.OAuthClient{}
+	notifier := &fakeResultNotifier{}
+	service.ResultNotifier = notifier
+	service.Users = fakeRequestUsers{contacts: map[int64]repository.UserContact{
+		lecturerUserID: {LoginEmail: "lecturer@njupt.edu.cn", Name: "李四"},
+	}}
+	submitted, _ := service.SubmitRequest(context.Background(), validSubmission())
+
+	result, err := service.ApproveRequest(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID})
+	if err != nil {
+		t.Fatalf("ApproveRequest() error = %v", err)
+	}
+	if !result.NotifyEnqueued || len(notifier.jobs) != 1 {
+		t.Fatalf("enqueued = %v, jobs = %d, want one queued verdict email", result.NotifyEnqueued, len(notifier.jobs))
+	}
+	job := notifier.jobs[0]
+	if job.RequestID != submitted.ID || job.Recipient != "lecturer@njupt.edu.cn" || job.Name != "李四" ||
+		!job.Approved || job.ClientID != "approved-client-id" || !job.SecretPending || !job.Confidential {
+		t.Fatalf("job = %+v, want the applicant\u0027s login email and the approval\u0027s facts", job)
+	}
+}
+
+func TestRejectRequestQueuesTheVerdictEmail(t *testing.T) {
+	service, _, _, _, _ := newRequestHarness(t)
+	notifier := &fakeResultNotifier{}
+	service.ResultNotifier = notifier
+	service.Users = fakeRequestUsers{contacts: map[int64]repository.UserContact{
+		lecturerUserID: {LoginEmail: "lecturer@njupt.edu.cn", Name: "李四"},
+	}}
+	submitted, _ := service.SubmitRequest(context.Background(), validSubmission())
+
+	result, err := service.RejectRequest(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID, RejectReason: "回调地址不是 https"})
+	if err != nil {
+		t.Fatalf("RejectRequest() error = %v", err)
+	}
+	if !result.NotifyEnqueued || result.Request.Status != model.OAuthClientRequestStatusRejected {
+		t.Fatalf("result = %+v, want the rejected request and a queued email", result)
+	}
+	job := notifier.jobs[0]
+	if job.Approved || job.RejectReason != "回调地址不是 https" || job.SecretPending || job.ClientID != "" {
+		t.Fatalf("job = %+v, want the rejection with its reason", job)
+	}
+}
+
+// A full queue does not fail the verdict; the reviewer learns it as
+// notify_enqueued=false and can resend.
+func TestVerdictWithAFullQueueReportsNotEnqueued(t *testing.T) {
+	service, requests, clients, _, _ := newRequestHarness(t)
+	requests.users[lecturerUserID] = model.User{Role: model.UserRoleLecturer}
+	clients.listed = []model.OAuthClient{}
+	service.ResultNotifier = &fakeResultNotifier{full: true}
+	service.Users = fakeRequestUsers{contacts: map[int64]repository.UserContact{
+		lecturerUserID: {LoginEmail: "lecturer@njupt.edu.cn", Name: "李四"},
+	}}
+	submitted, _ := service.SubmitRequest(context.Background(), validSubmission())
+
+	result, err := service.ApproveRequest(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID})
+	if err != nil || result.NotifyEnqueued || result.Request.ClientID == nil {
+		t.Fatalf("result = %+v, err = %v, want the approval to stand with notify_enqueued false", result, err)
+	}
+}
+
+// An applicant who cannot be looked up gets no email, and the verdict still
+// stands: the reviewer sees notify_enqueued=false and can resend later.
+func TestVerdictEmailIsSkippedWhenTheApplicantCannotBeReached(t *testing.T) {
+	service, requests, clients, _, _ := newRequestHarness(t)
+	requests.users[lecturerUserID] = model.User{Role: model.UserRoleLecturer}
+	clients.listed = []model.OAuthClient{}
+	notifier := &fakeResultNotifier{}
+	service.ResultNotifier = notifier
+	service.Users = fakeRequestUsers{err: errors.New("db down")}
+	submitted, _ := service.SubmitRequest(context.Background(), validSubmission())
+
+	result, err := service.ApproveRequest(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID})
+	if err != nil || result.NotifyEnqueued || len(notifier.jobs) != 0 {
+		t.Fatalf("result = %+v, err = %v, jobs = %d, want nothing queued", result, err, len(notifier.jobs))
+	}
+}
+
+func TestResendRequestNotification(t *testing.T) {
+	service, requests, clients, auditLog, _ := newRequestHarness(t)
+	requests.users[lecturerUserID] = model.User{Role: model.UserRoleLecturer}
+	clients.listed = []model.OAuthClient{}
+	notifier := &fakeResultNotifier{}
+	service.ResultNotifier = notifier
+	service.Users = fakeRequestUsers{contacts: map[int64]repository.UserContact{
+		lecturerUserID: {LoginEmail: "lecturer@njupt.edu.cn", Name: "李四"},
+	}}
+	submitted, _ := service.SubmitRequest(context.Background(), validSubmission())
+	pendingResend := auditLog.entries[len(auditLog.entries)-1]
+
+	// A pending request has no verdict to send.
+	if _, err := service.ResendRequestNotification(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID}); !errors.Is(err, ErrRequestNotReviewed) {
+		t.Fatalf("resend on a pending request error = %v, want ErrRequestNotReviewed", err)
+	}
+	if len(notifier.jobs) != 0 {
+		t.Fatalf("jobs = %d, want nothing queued for a pending request", len(notifier.jobs))
+	}
+	if last := auditLog.entries[len(auditLog.entries)-1]; last.Action != actionResendResult || *last.Success || last.ErrCode == nil || *last.ErrCode != errcode.CodeValidationFailed {
+		t.Fatalf("audit = %+v, want a failed resend row with 42200", last)
+	}
+	_ = pendingResend
+
+	if _, err := service.ApproveRequest(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID}); err != nil {
+		t.Fatalf("ApproveRequest() error = %v", err)
+	}
+	// The resend resolves the client's public identifier through the registry,
+	// as the listing does.
+	clients.listed = []model.OAuthClient{{ID: *requests.rows[submitted.ID].CreatedClientPK, ClientID: "approved-client-id"}}
+	before := len(notifier.jobs)
+	result, err := service.ResendRequestNotification(context.Background(), ReviewRequestInput{RequestID: submitted.ID, AdminUserID: adminUserID})
+	if err != nil || !result.NotifyEnqueued || len(notifier.jobs) != before+1 {
+		t.Fatalf("resend = %+v, err = %v, jobs = %d, want the verdict email re-queued", result, err, len(notifier.jobs))
+	}
+	if job := notifier.jobs[before]; job.ClientID != "approved-client-id" || !job.SecretPending {
+		t.Fatalf("resent job = %+v, want the approval\u0027s facts resolved again", job)
+	}
+	if last := auditLog.entries[len(auditLog.entries)-1]; last.Action != actionResendResult || !*last.Success {
+		t.Fatalf("audit = %+v, want a successful resend row", last)
+	}
+
+	// Missing request: 40404, audited.
+	if _, err := service.ResendRequestNotification(context.Background(), ReviewRequestInput{RequestID: 9999, AdminUserID: adminUserID}); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("resend of a missing request error = %v, want ErrRequestNotFound", err)
 	}
 }

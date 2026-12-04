@@ -28,6 +28,7 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/scope"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/adminclient"
+	adminclientworker "github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/adminclient/worker"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/adminuser"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/alumnirequest"
 	alumnirequestworker "github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/alumnirequest/worker"
@@ -402,8 +403,13 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 	// The registration-request flow shares the registry's repository, secret
 	// hasher and audit writer, so a request can ask for exactly what the console
 	// could register and the two never drift.
+	// The verdict email shares the result-mail contract with the alumni notifier:
+	// attempt counted before the send, timestamp after, restart reconcile.
+	clientRequests := repository.NewOAuthClientRequest(database)
+	requestNotifier := adminclientworker.New(clientRequests, emailer,
+		cfg.OAUTHClientPanelURL, cfg.AlumniSupportEmail)
 	clientRequestService := adminclient.RequestService{
-		Requests: repository.NewOAuthClientRequest(database),
+		Requests: clientRequests,
 		Clients:  clients,
 		Audit:    audit,
 		Secrets:  auth.ClientSecretHasher{},
@@ -413,6 +419,7 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 		ProtectedClientID: cfg.InternalOAuthClientID,
 		Users:             users,
 		Notifier:          ticketNotifier,
+		ResultNotifier:    requestNotifier,
 	}
 
 	// oauthStateCookieName is the login-CSRF cookie written at authorize time and
@@ -483,6 +490,7 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 			sessionworker.DeviceEvictions{Store: store, Tokens: tokens},
 			forgotPasswords,
 			alumniNotifier,
+			requestNotifier,
 			ticketNotifier,
 			&worker.Retention{
 				Store:              repository.NewRetention(database),
