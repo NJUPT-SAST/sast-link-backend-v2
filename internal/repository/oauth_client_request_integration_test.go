@@ -283,7 +283,6 @@ func TestOAuthClientRequestsCascadeWithTheApplicant(t *testing.T) {
 func TestOAuthClientRequestNotifyState(t *testing.T) {
 	database := setupDatabase(t)
 	requests := repository.NewOAuthClientRequest(database)
-	clients := repository.NewOAuthClient(database)
 	users := repository.NewUser(database)
 	ctx := context.Background()
 
@@ -315,10 +314,9 @@ func TestOAuthClientRequestNotifyState(t *testing.T) {
 
 	// --- an approved, unclaimed confidential request ---
 	approved := newRequest("approved")
+	// ApproveRequest creates the registration itself and writes the generated
+	// key back onto the struct; a pre-created row would collide with it.
 	approvedClient := approvedClientRow(applicant.ID)
-	if err = clients.Create(ctx, approvedClient); err != nil {
-		t.Fatalf("create client: %v", err)
-	}
 	if _, err = requests.ApproveRequest(ctx, repository.ApproveRequestParams{
 		RequestID: approved.ID, ReviewerID: 1, Now: now, Client: approvedClient, OwnerRoles: []model.UserRole{model.UserRoleLecturer},
 	}); err != nil {
