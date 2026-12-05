@@ -238,6 +238,7 @@ services:
       TURNSTILE_TIMEOUT: ${TURNSTILE_TIMEOUT:-5s}
       ALUMNI_RESET_URL: ${ALUMNI_RESET_URL:-https://link.sast.fun/reset}
       TICKET_QUEUE_URL: ${TICKET_QUEUE_URL:-https://link.sast.fun/admin/requests}
+      OAUTH_CLIENT_PANEL_URL: ${OAUTH_CLIENT_PANEL_URL:-https://link.sast.fun/admin/oauth-clients}
       ALUMNI_SUPPORT_EMAIL: ${ALUMNI_SUPPORT_EMAIL:-link@sast.fun}
       RATE_LIMIT_ALUMNI_REQUEST_RPM: ${RATE_LIMIT_ALUMNI_REQUEST_RPM:-5}
       RATE_LIMIT_ALUMNI_REQUEST_WINDOW: ${RATE_LIMIT_ALUMNI_REQUEST_WINDOW:-1h}

@@ -158,10 +158,10 @@ func (s RequestService) notifyTicketCreated(ctx context.Context, request *model.
 	}
 	applicant := fmt.Sprintf("用户 #%d", request.RequesterID)
 	if s.Users != nil {
-		names, err := s.Users.NamesByIDs(ctx, []int64{request.RequesterID})
+		contacts, err := s.Users.ContactsByIDs(ctx, []int64{request.RequesterID})
 		if err != nil {
 			slog.WarnContext(ctx, "client request notice: applicant name unavailable", "error", err)
-		} else if name := names[request.RequesterID]; name != "" {
+		} else if name := contacts[request.RequesterID].Name; name != "" {
 			applicant = name
 		}
 	}
