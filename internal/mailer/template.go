@@ -53,9 +53,22 @@ type alumniResultData struct {
 // email's content block is added to its own clone, so the two cannot see each
 // other's blocks and a missing content definition fails here rather than
 // rendering an empty body.
+// ticketCreatedData is the new-ticket notice an administrator receives.
+type ticketCreatedData struct {
+	layoutData
+	Kind        string
+	Applicant   string
+	DetailLabel string
+	Detail      string
+	// SubmittedAt is pre-formatted in the reader's zone.
+	SubmittedAt string
+	QueueURL    string
+}
+
 var (
-	verificationTemplate = mustComposeTemplate("verification", verificationContentTemplate)
-	alumniResultTemplate = mustComposeTemplate("alumni_result", alumniResultContentTemplate)
+	verificationTemplate  = mustComposeTemplate("verification", verificationContentTemplate)
+	alumniResultTemplate  = mustComposeTemplate("alumni_result", alumniResultContentTemplate)
+	ticketCreatedTemplate = mustComposeTemplate("ticket_created", ticketCreatedContentTemplate)
 )
 
 // mustComposeTemplate builds one email from the shared layout plus its content
@@ -100,6 +113,16 @@ func renderAlumniResultHTML(data alumniResultData) (string, error) {
 	return renderTemplate(alumniResultTemplate, data, "alumni result")
 }
 
+func renderTicketCreatedText(data ticketCreatedData) string {
+	return fmt.Sprintf(
+		"%s有一条新工单等待处理。\n\n申请人：%s，%s：%s，提交时间 %s。\n\n请前往 %s 处理。",
+		data.Kind, data.Applicant, data.DetailLabel, data.Detail, data.SubmittedAt, data.QueueURL)
+}
+
+func renderTicketCreatedHTML(data ticketCreatedData) (string, error) {
+	return renderTemplate(ticketCreatedTemplate, data, "ticket created")
+}
+
 func renderTemplate(tmpl *template.Template, data any, label string) (string, error) {
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
@@ -133,6 +156,8 @@ const layoutTemplate = `<!doctype html>
       .content{padding:24px 20px 28px!important;}
       .footer{padding:16px 20px!important;}
       .codebox{padding:16px 20px!important;font-size:26px!important;letter-spacing:6px!important;}
+      /* A fact block is prose, not a code: it keeps its type size on phones. */
+      .factbox{padding:16px 20px!important;}
       /* display:block makes the td block-level, which voids the HTML align
          attribute; text-align keeps the button label centered on small screens. */
       .actionbtn{display:block!important;text-align:center!important;}
@@ -145,6 +170,7 @@ const layoutTemplate = `<!doctype html>
       .text-main{color:#ffffff!important;}
       .text-muted{color:rgba(255,255,255,0.55)!important;}
       .codebox{background:rgba(255,255,255,0.06)!important;border-color:rgba(255,255,255,0.18)!important;color:#ffffff!important;}
+      .factbox{background:rgba(255,255,255,0.06)!important;border-color:rgba(255,255,255,0.18)!important;color:#ffffff!important;}
       /* The button text lives in an <a> with inline color:#ffffff, which would
          otherwise stay white on the lightened button. The td's own color is
          useless (no text node), so the link is targeted directly. */
@@ -236,9 +262,30 @@ const alumniResultContentTemplate = `{{define "content"}}
               <p class="text-muted" style="margin:0 0 14px;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">{{.Name}} 你好，你的 SAST Link 账号申请未通过。</p>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0;">
                 <tr>
-                  <td class="codebox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.7;padding:16px 20px;">{{.RejectReason}}</td>
+                  <td class="factbox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.7;padding:16px 20px;">{{.RejectReason}}</td>
                 </tr>
               </table>
               <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">你可以修正后重新提交申请。如有疑问，请联系 {{.SupportEmail}}。</p>
 {{- end}}
+{{end}}`
+
+// ticketCreatedContentTemplate is the administrator's new-ticket notice: the
+// kind, who is asking and the kind's identifier in a fact block, then the
+// one instruction - open the queue.
+const ticketCreatedContentTemplate = `{{define "content"}}
+              <p class="text-muted" style="margin:0;font-size:15px;line-height:1.75;color:rgba(0,0,0,0.55);">{{.Kind}}有一条新工单等待处理。</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0;">
+                <tr>
+                  <td class="factbox" align="left" valign="middle" style="background:rgba(0,0,0,0.05);border:1px solid rgba(0,0,0,0.18);color:#0a0a0a;font-size:14px;line-height:1.8;padding:16px 20px;">申请人：<strong class="text-main" style="color:#0a0a0a;">{{.Applicant}}</strong><br>{{.DetailLabel}}：{{.Detail}}<br>提交时间：{{.SubmittedAt}}</td>
+                </tr>
+              </table>
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:26px 0 24px;">
+                <tr>
+                  <td class="actionbtn" align="center" valign="middle" style="background:#0a0a0a;border:1px solid #0a0a0a;">
+                    <a href="{{.QueueURL}}" style="display:inline-block;padding:13px 28px;font-size:15px;font-weight:600;line-height:1.2;color:#ffffff;text-decoration:none;">打开工单队列</a>
+                  </td>
+                </tr>
+              </table>
+              <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">若按钮无法点击，请复制此链接到浏览器打开：{{.QueueURL}}</p>
+              <p class="text-muted" style="margin:0;font-size:13px;line-height:1.7;color:rgba(0,0,0,0.55);">不想再收到此邮件，可在「设置 → 通知」中关闭。</p>
 {{end}}`

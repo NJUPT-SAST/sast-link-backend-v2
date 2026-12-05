@@ -32,16 +32,19 @@ import (
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/alumnirequest"
 	alumnirequestworker "github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/alumnirequest/worker"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/badge"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/notificationsettings"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/oauth"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/oauthlogin"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/session"
 	sessionworker "github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/session/worker"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/tokenissue"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/adminhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/alumnihandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/badgehandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/clientrequesthandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/middleware"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/notificationshandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/oauthloginhandler"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/web/sessionhandler"
@@ -56,8 +59,10 @@ type sessionRuntime struct {
 	Alumni         alumnihandler.Handler
 	Badge          badgehandler.Handler
 	ClientRequests clientrequesthandler.Handler
-	Auth           middleware.Authenticator
-	Workers        []backgroundWorker
+	// NotificationSettings is the administrators' new-ticket notice preference.
+	NotificationSettings notificationshandler.Handler
+	Auth                 middleware.Authenticator
+	Workers              []backgroundWorker
 }
 
 func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm.DB, rdb *goredis.Client) (*sessionRuntime, error) {
@@ -366,6 +371,10 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 	alumniRequests := repository.NewAlumniRequest(database)
 	alumniNotifier := alumnirequestworker.New(alumniRequests, emailer,
 		cfg.AlumniResetURL, cfg.AlumniSupportEmail)
+	// The new-ticket notice has no delivery state to reconcile, so its worker
+	// reads the subscribers at send time and nothing else.
+	notificationSettings := repository.NewNotificationSetting(database)
+	ticketNotifier := ticketnotify.New(notificationSettings, emailer, cfg.TicketQueueURL)
 	alumniService := alumnirequest.Service{
 		Requests:        alumniRequests,
 		Users:           users,
@@ -375,6 +384,7 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 		Limiter:         newAlumniLimiter(cfg.RateLimitAlumniRequestRPM, cfg.RateLimitAlumniRequestWindow),
 		SubmitRateLimit: cfg.RateLimitAlumniRequestRPM,
 		Notifier:        alumniNotifier,
+		TicketNotifier:  ticketNotifier,
 		ConsoleClientID: cfg.InternalOAuthClientID,
 	}
 
@@ -401,6 +411,8 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 			Limiter: internalredis.FixedWindowLimiter{Client: rdb, Keys: keys, Limit: cfg.RateLimitClientRequestRPM, Window: cfg.RateLimitClientRequestWindow},
 		},
 		ProtectedClientID: cfg.InternalOAuthClientID,
+		Users:             users,
+		Notifier:          ticketNotifier,
 	}
 
 	// oauthStateCookieName is the login-CSRF cookie written at authorize time and
@@ -455,6 +467,13 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 		},
 		Alumni:         alumnihandler.Handler{Requests: alumniService},
 		ClientRequests: clientrequesthandler.Handler{Requests: clientRequestService},
+		NotificationSettings: notificationshandler.Handler{
+			Service: &notificationsettings.Service{
+				Settings:         notificationSettings,
+				Audit:            audit,
+				InternalClientID: cfg.InternalOAuthClientID,
+			},
+		},
 		Badge: badgehandler.Handler{
 			Service: &badgeService,
 		},
@@ -464,6 +483,7 @@ func buildSessionRuntime(ctx context.Context, cfg *config.Config, database *gorm
 			sessionworker.DeviceEvictions{Store: store, Tokens: tokens},
 			forgotPasswords,
 			alumniNotifier,
+			ticketNotifier,
 			&worker.Retention{
 				Store:              repository.NewRetention(database),
 				Interval:           cfg.RetentionInterval,

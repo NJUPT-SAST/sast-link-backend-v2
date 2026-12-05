@@ -9,6 +9,7 @@ import (
 
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/model"
 	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/repository"
+	"github.com/NJUPT-SAST/sast-link-backend-v2/internal/service/ticketnotify"
 )
 
 // fakeClock is a fixed time source so audit rows and reviewed_at are assertable.
@@ -326,6 +327,20 @@ func (f *fakeLimiter) Allow(_ context.Context, _ string, subject string) (LimitR
 		return LimitResult{}, f.err
 	}
 	return LimitResult{Allowed: !f.deny[subject]}, nil
+}
+
+// fakeTicketNotifier captures the new-ticket notices handed off to the administrators.
+type fakeTicketNotifier struct {
+	full bool
+	jobs []ticketnotify.Job
+}
+
+func (f *fakeTicketNotifier) EnqueueTicketCreated(job ticketnotify.Job) bool {
+	if f.full {
+		return false
+	}
+	f.jobs = append(f.jobs, job)
+	return true
 }
 
 // fakeNotifier captures queued notifications.
