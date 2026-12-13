@@ -720,8 +720,8 @@ func (s Service) Register(ctx context.Context, input RegisterInput) (*RegisterRe
 		return nil, &Error{Kind: KindInvalidInput, Code: errcode.CodeNjuptEmailPrefixNotAllowed, Message: "邮箱前缀格式错误"}
 	}
 
-	if err := s.checkRegistrationEmail(ctx, email); err != nil {
-		return nil, err
+	if emailErr := s.checkRegistrationEmail(ctx, email); emailErr != nil {
+		return nil, emailErr
 	}
 	exists, err := s.Users.ExistsByStudentID(ctx, studentID)
 	if err != nil {
