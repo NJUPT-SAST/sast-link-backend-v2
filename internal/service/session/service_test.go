@@ -1769,6 +1769,26 @@ func TestForgotPasswordSendCodeLookupFailure(t *testing.T) {
 	assertKind(t, err, KindInternal, errcode.CodeInternal)
 }
 
+func TestSendRegisterCodeChecksEmailBeforeIssuingCode(t *testing.T) {
+	for _, lookupFails := range []bool{false, true} {
+		service := newRegisterService(t)
+		users := service.Users.(*fakeUsers)
+		users.byLogin = map[string]*model.User{"b23000001@njupt.edu.cn": {}}
+		if lookupFails {
+			users.err = errors.New("lookup failed")
+		}
+		_, err := service.SendRegisterCode(context.Background(), SendRegisterCodeInput{Email: "B23000001@njupt.edu.cn"})
+		if lookupFails {
+			assertKind(t, err, KindInternal, errcode.CodeInternal)
+		} else {
+			assertKind(t, err, KindConflict, errcode.CodeEmailAlreadyRegistered)
+		}
+		if len(service.VerificationCode.(*fakeVerificationCodeStore).codes) != 0 || len(service.Mailer.(*fakeMailer).sent) != 0 {
+			t.Fatal("unexpected registration code stored or sent")
+		}
+	}
+}
+
 func TestSendRegisterCodeAllowsWhenEmailLimiterUnavailable(t *testing.T) {
 	service := newRegisterService(t)
 	service.EmailLimiter = &fakeLimiter{err: errors.New("redis unavailable")}
