@@ -520,6 +520,17 @@ func (s Service) Profile(ctx context.Context, input ProfileInput) (*ProfileResul
 	return &ProfileResult{Profile: profileDTO(user)}, nil
 }
 
+func (s Service) checkRegistrationEmail(ctx context.Context, email string) error {
+	exists, err := s.Users.ExistsAsEmailAnywhere(ctx, email)
+	if err != nil {
+		return newError(ErrInternal, "查询邮箱是否已存在失败", err)
+	}
+	if exists {
+		return newError(ErrEmailAlreadyRegistered, "该邮箱已注册", nil)
+	}
+	return nil
+}
+
 func (s Service) SendRegisterCode(ctx context.Context, input SendRegisterCodeInput) (*SendRegisterCodeResult, error) {
 	email := normalizeIdentifier(input.Email)
 	if email == "" {
@@ -538,6 +549,9 @@ func (s Service) SendRegisterCode(ctx context.Context, input SendRegisterCodeInp
 		return nil, &Error{Kind: KindInvalidInput, Code: errcode.CodeNjuptEmailPrefixNotAllowed, Message: "邮箱前缀格式错误"}
 	}
 	if err := s.checkEmailLimit(ctx, email, input.ClientIP); err != nil {
+		return nil, err
+	}
+	if err := s.checkRegistrationEmail(ctx, email); err != nil {
 		return nil, err
 	}
 	code, err := GenerateVerificationCode()
@@ -706,19 +720,15 @@ func (s Service) Register(ctx context.Context, input RegisterInput) (*RegisterRe
 		return nil, &Error{Kind: KindInvalidInput, Code: errcode.CodeNjuptEmailPrefixNotAllowed, Message: "邮箱前缀格式错误"}
 	}
 
-	exists, err := s.Users.ExistsAsEmailAnywhere(ctx, email)
-	if err != nil {
-		return nil, newError(ErrInternal, "查询邮箱是否已存在失败", err)
+	if emailErr := s.checkRegistrationEmail(ctx, email); emailErr != nil {
+		return nil, emailErr
 	}
-	if exists {
-		return nil, newError(ErrEmailAlreadyRegistered, "邮箱已被注册", nil)
-	}
-	exists, err = s.Users.ExistsByStudentID(ctx, studentID)
+	exists, err := s.Users.ExistsByStudentID(ctx, studentID)
 	if err != nil {
 		return nil, newError(ErrInternal, "查询学号是否已存在失败", err)
 	}
 	if exists {
-		return nil, newError(ErrStudentIDOccupied, "学号已被占用", nil)
+		return nil, newError(ErrStudentIDOccupied, "该学号已被占用", nil)
 	}
 
 	// Throttled here, the last point before the flow starts spending credentials:
@@ -782,16 +792,16 @@ func (s Service) Register(ctx context.Context, input RegisterInput) (*RegisterRe
 		// registration; dispatch on the constraint name so the reply points at the
 		// right field.
 		if errors.Is(createErr, repository.ErrStudentIDExists) {
-			return nil, newError(ErrStudentIDOccupied, "学号或校园邮箱前缀已被占用", createErr)
+			return nil, newError(ErrStudentIDOccupied, "该学号已被占用", createErr)
 		}
 		switch constraint := duplicateConstraint(createErr); constraint {
 		case userStudentIDConstraint:
-			return nil, newError(ErrStudentIDOccupied, "学号已被占用", createErr)
+			return nil, newError(ErrStudentIDOccupied, "该学号已被占用", createErr)
 		case userLoginEmailConstraint, userLoginEmailIsIdentityConstraint:
 			// The second name comes from V005: the address is already bound as someone's
 			// other_mail identity. It is the same outcome as a taken login email, and
 			// saying more would reveal that another account holds it.
-			return nil, newError(ErrEmailAlreadyRegistered, "邮箱已被注册", createErr)
+			return nil, newError(ErrEmailAlreadyRegistered, "该邮箱已注册", createErr)
 		case identityProviderConstraint:
 			// The OAuth callback saw this provider account unbound, but someone else can
 			// bind it in the ~15-minute registration window. Naming the cause matters:
